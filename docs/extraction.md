@@ -134,3 +134,27 @@ archive, along with the Windows staging copies. Windows C: reported
 29,145,858,048 free bytes after staging and 29,306,048,512 after closeout.
 Host installation, image execution, upgrade and rollback remain subject to
 runtime qualification.
+
+## Independent server and console composition
+
+The platform renderer inherits the server and console composition logic from
+[`compose_product_packages.py`](https://github.com/ElevenID/marty-ui/blob/c31f35aa3cef6c3665d3bc22576520fa8aeca6d3/scripts/compose_product_packages.py)
+and the v1 packaged runtime file and mount contracts from
+[`product_package_plan.py`](https://github.com/ElevenID/marty-ui/blob/c31f35aa3cef6c3665d3bc22576520fa8aeca6d3/scripts/product_package_plan.py).
+It uses the extracted package identity validator and runs with the Python
+standard library. The application package builder still ships its historical
+renderer as part of the existing archive format.
+
+Authenticate the chosen package and verify its archive before rendering.
+Provide the normalized base model and, when remapping binds, the verified
+server archive's `runtime/` directory. The console renderer takes the
+verified console package and the selected public server origin. Both outputs
+retain the original product repository and digest-pinned image identities.
+Rendering writes Compose JSON. Runtime admission and release promotion use
+their existing separate checks.
+
+The original application packager at `c31f35aa` assembled the inputs for a
+local comparison using synthetic image receipts. The platform and application
+renderers wrote byte-identical Compose JSON for the 27-service server with its
+packaged runtime mounts and the single-service console. The pinned standalone
+Compose 5.4.0 accepted both outputs in config-only mode.
