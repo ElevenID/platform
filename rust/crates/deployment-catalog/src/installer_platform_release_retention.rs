@@ -374,7 +374,7 @@ mod tests {
     fn retained_pair_is_published_only_after_verification_and_cannot_replace() {
         let owner = private_directory();
         let path = owner.path().join("retained");
-        assert!(publish(&path, |_| Err("verification failed".into())).is_err());
+        assert!(publish::<()>(&path, |_| Err("verification failed".into())).is_err());
         assert!(fs::read_dir(owner.path()).unwrap().next().is_none());
         let (digest, ()) = publish(&path, |_| {
             assert!(!path.exists());
