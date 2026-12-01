@@ -18,7 +18,7 @@ use std::{
 
 #[path = "installer_platform_release_retention.rs"]
 mod platform_release_retention;
-pub(crate) use platform_release_retention::bound_platform_operator;
+pub(crate) use platform_release_retention::{bound_platform_operator, require_candidate_selection};
 
 pub(crate) fn read_product_inventory(
     view: &crate::installer_state::LockedInspection,
@@ -268,7 +268,20 @@ fn product_repository(product: &release::Inventory) -> Result<&'static str> {
 pub fn verify_platform_release(args: &[String]) -> Result<()> {
     match args {
         [mode, installation, stage, gh] if mode == "--installed" => {
-            platform_release_retention::check_installation(Path::new(installation), stage, gh)
+            platform_release_retention::check_installation(
+                Path::new(installation),
+                stage,
+                gh,
+                platform_release_retention::Pairing::Promoted,
+            )
+        }
+        [mode, installation, stage, gh] if mode == "--installed-candidate" => {
+            platform_release_retention::check_installation(
+                Path::new(installation),
+                stage,
+                gh,
+                platform_release_retention::Pairing::Candidate,
+            )
         }
         [mode, installation, inputs @ ..] if mode == "--initialize" => {
             platform_release_retention::initialize(Path::new(installation), inputs)
@@ -297,6 +310,14 @@ pub fn verify_platform_release(args: &[String]) -> Result<()> {
 }
 
 pub fn install_platform_rootless(args: &[String]) -> Result<()> {
+    install_rootless(args, platform_release_retention::Pairing::Promoted)
+}
+
+pub fn install_platform_candidate_rootless(args: &[String]) -> Result<()> {
+    install_rootless(args, platform_release_retention::Pairing::Candidate)
+}
+
+fn install_rootless(args: &[String], pairing: platform_release_retention::Pairing) -> Result<()> {
     let [installation, docker, host, engine, inputs @ ..] = args else {
         return Err("platform installation requires its destination, rootless engine and exact release selection".into());
     };
@@ -311,6 +332,7 @@ pub fn install_platform_rootless(args: &[String]) -> Result<()> {
         engine,
         inputs,
         assume_yes,
+        pairing,
     )
 }
 
@@ -337,6 +359,32 @@ struct CheckedPlatformRelease {
     inventory: release::Inventory,
     tools: VerificationTools,
     operator_sha256: String,
+}
+
+impl VerifiedPlatformCandidate {
+    fn checked(self) -> CheckedPlatformRelease {
+        CheckedPlatformRelease {
+            product: crate::installer_state::Identity {
+                source_sha: self.product.source_sha.clone(),
+                release_tag: self.product.release_tag.clone(),
+                inventory_sha256: format!(
+                    "sha256:{}",
+                    release::sha256(&self.product_inventory_bytes)
+                ),
+            },
+            inventory: self.product,
+            tools: self.tools,
+            operator_sha256: self.operator_sha256,
+        }
+    }
+}
+
+fn check_candidate_pairing(args: &[String], inventory_sha: &str) -> Result<CheckedPlatformRelease> {
+    let candidate = verify_platform_candidate(args)?;
+    if release::sha256(&candidate.operator_inventory_bytes) != inventory_sha {
+        return Err("signed candidate inventory differs from the selected digest".into());
+    }
+    Ok(candidate.checked())
 }
 
 fn check_platform_release(
@@ -398,22 +446,7 @@ fn check_platform_release(
         application_admission_sha256: release::sha256(&product_bytes),
         platform_admission_sha256: release::sha256(&platform_bytes),
     };
-    Ok((
-        digests,
-        CheckedPlatformRelease {
-            product: crate::installer_state::Identity {
-                source_sha: candidate.product.source_sha.clone(),
-                release_tag: candidate.product.release_tag.clone(),
-                inventory_sha256: format!(
-                    "sha256:{}",
-                    release::sha256(&candidate.product_inventory_bytes)
-                ),
-            },
-            inventory: candidate.product,
-            tools: candidate.tools,
-            operator_sha256: candidate.operator_sha256,
-        },
-    ))
+    Ok((digests, candidate.checked()))
 }
 
 pub(crate) fn read_private_record(path: &Path) -> Result<Vec<u8>> {

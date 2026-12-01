@@ -678,6 +678,17 @@ fn run() -> Result<(), String> {
     }
     if args
         .first()
+        .is_some_and(|arg| arg == "install-platform-candidate-rootless")
+    {
+        #[cfg(target_os = "linux")]
+        return marty_deployment_catalog::installer_verify::install_platform_candidate_rootless(
+            &args[1..],
+        );
+        #[cfg(not(target_os = "linux"))]
+        return Err("platform rootless candidate installation requires Linux".into());
+    }
+    if args
+        .first()
         .is_some_and(|arg| arg == "install-platform-rootless")
     {
         #[cfg(target_os = "linux")]

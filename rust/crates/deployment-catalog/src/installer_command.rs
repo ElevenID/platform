@@ -47,6 +47,7 @@ enum InstallMode {
 pub(crate) enum RuntimeCompletion {
     HoldIncomplete,
     CandidateTrialObserved,
+    PlatformCandidateObserved,
     SignedStartupObserved,
 }
 pub(crate) struct RuntimeInvocation<'a> {
@@ -1423,6 +1424,13 @@ fn completion_after_validation(
     installation: &Path,
 ) -> Result<()> {
     state.require_live_phase(Phase::Provisioning)?;
+    if completion == RuntimeCompletion::PlatformCandidateObserved {
+        state.with_inspection(|view| {
+            crate::installer_verify::require_candidate_selection(view, installation)
+        })?;
+        eprintln!("PLATFORM CANDIDATE STARTUP OBSERVED: the journal remains Provisioning. Installation Ready and installed-journey qualification remain pending.");
+        return Ok(());
+    }
     if completion == RuntimeCompletion::CandidateTrialObserved {
         if !matches!(
             state.journal().execution_scope(),

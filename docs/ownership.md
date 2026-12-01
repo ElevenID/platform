@@ -262,6 +262,27 @@ A fresh installation prompts for confirmation or accepts explicit `--yes`.
 Promotion, published pair selection and the installed journeys still require
 qualification with the deployment owner before adopting the platform path.
 
+For pre-promotion qualification, the deployment owner can invoke
+`install-platform-candidate-rootless INSTALLATION DOCKER HOST ENGINE` from the
+private executable copy of the candidate. Pass the nine
+`verify-platform-operator` arguments in the same order, followed by the
+independently selected platform operator inventory SHA-256 and optional
+`--yes`. The same input form works with staged workflow artifacts and with
+the exact artifact bytes acquired from the immutable candidate release. The
+observer must capture the acquisition phase independently of this command.
+
+The candidate command authenticates the exact platform build and immutable
+application inventory and checks that the running binary matches the signed
+operator. It then uses the same private product bundle verification, rootless
+storage canary and managed startup as the admitted installer. It retains a
+candidate selection and holds the journal at Provisioning after startup.
+`verify-platform-release --installed-candidate INSTALLATION TOOLS_DIR GH`
+rechecks the candidate under the journal lock. The promoted reopen command
+requires the two signed admission records and rejects the candidate selection.
+This source interface supplies a candidate installation for the acceptance
+observer. Admission still requires independently authenticated installed
+journey results from the staged and published acquisitions.
+
 ## Shared identity crates
 
 The platform workspace builds `marty-managed-key-reference` and

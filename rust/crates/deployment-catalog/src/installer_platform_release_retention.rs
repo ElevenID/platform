@@ -2,8 +2,8 @@
 //! All bytes are verified in private staging before the directory is published.
 
 use super::{
-    check_platform_release, operator_digest, read_private_record, sidecar, CheckedPlatformRelease,
-    PlatformReleaseDigests, Result,
+    check_candidate_pairing, check_platform_release, operator_digest, read_private_record, sidecar,
+    CheckedPlatformRelease, PlatformReleaseDigests, Result,
 };
 use crate::{
     installer_host_fs::{self as host_fs, RenameMode},
@@ -25,6 +25,7 @@ use std::{
 };
 
 const SCHEMA: &str = "elevenid.retained-platform-installation-release/v1";
+const CANDIDATE_SCHEMA: &str = "elevenid.retained-platform-installation-candidate/v1";
 const RECORD: &str = "selection.json";
 const RETAINED: &str = "retained-release";
 const DOWNLOADS: &str = "downloads";
@@ -40,6 +41,25 @@ const PLATFORM_ADMISSION: &str = "platform-installer-admission.json";
 const PROOFS: [&str; 2] = [".sigstore.json", ".provenance.jsonl"];
 const MAX_RECORD: u64 = 64 * 1024;
 
+#[derive(Clone, Copy)]
+pub(super) enum Pairing {
+    Promoted,
+    Candidate,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct CandidateAuthority {
+    operator_inventory_sha256: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(untagged)]
+enum Authority {
+    Promoted(PlatformReleaseDigests),
+    Candidate(CandidateAuthority),
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Selection {
@@ -49,10 +69,10 @@ struct Selection {
     platform_run_id: String,
     platform_run_attempt: String,
     product_inputs_sha256: String,
-    authorities: PlatformReleaseDigests,
+    authorities: Authority,
 }
 
-fn verifier_args(
+fn candidate_args(
     directory: &Path,
     stage: &str,
     gh: &str,
@@ -65,26 +85,48 @@ fn verifier_args(
     };
     let mut args = vec![path(directory)?, stage.into(), gh.into()];
     args.extend(selection.into_iter().map(str::to_owned));
-    args.extend([
-        path(&directory.join(PRODUCT_INVENTORY))?,
-        path(&directory.join(PRODUCT_ADMISSION))?,
-        path(&directory.join(PLATFORM_ADMISSION))?,
-    ]);
+    args.push(path(&directory.join(PRODUCT_INVENTORY))?);
     Ok(args)
 }
 
+fn append_admissions(args: &mut Vec<String>, directory: &Path) -> Result<()> {
+    for name in [PRODUCT_ADMISSION, PLATFORM_ADMISSION] {
+        args.push(
+            directory
+                .join(name)
+                .to_str()
+                .ok_or("retained admission path is not UTF-8")?
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn retain(destination: &Path, args: &[String]) -> Result<String> {
-    retain_selection(destination, args).map(|(digest, _)| digest)
+    retain_selection(destination, args, Pairing::Promoted).map(|(digest, _)| digest)
 }
 
 fn retain_selection(
     destination: &Path,
     args: &[String],
+    pairing: Pairing,
 ) -> Result<(String, CheckedPlatformRelease)> {
-    let [source, stage, gh, commit, tag, run, attempt, inputs, product_inventory, product_admission, platform_admission] =
+    let [source, stage, gh, commit, tag, run, attempt, inputs, product_inventory, authority @ ..] =
         args
     else {
-        return Err("retain requires an exact selection and both admission records".into());
+        return Err("retain requires an exact platform and application selection".into());
+    };
+    let schema = match (pairing, authority) {
+        (Pairing::Promoted, [_, _]) => SCHEMA,
+        (Pairing::Candidate, [digest]) if hex_digest(digest) => CANDIDATE_SCHEMA,
+        (Pairing::Promoted, _) => {
+            return Err("publishable selection requires both admission records".into())
+        }
+        (Pairing::Candidate, _) => {
+            return Err(
+                "candidate selection requires the exact signed operator inventory digest".into(),
+            )
+        }
     };
     let source = Path::new(source);
     publish(destination, |directory| {
@@ -100,37 +142,45 @@ fn retain_selection(
                 PRODUCT_INVENTORY,
                 MAX_RECORD,
             ),
-            (
-                Path::new(product_admission).into(),
-                PRODUCT_ADMISSION,
-                MAX_RECORD,
-            ),
-            (
-                Path::new(platform_admission).into(),
-                PLATFORM_ADMISSION,
-                MAX_RECORD,
-            ),
         ] {
-            let output = directory.join(name);
-            copy_private(&input, &output, limit)?;
-            for suffix in PROOFS {
-                copy_private(
-                    &sidecar(&input, suffix),
-                    &sidecar(&output, suffix),
-                    1024 * 1024,
-                )?;
-            }
+            copy_signed(&input, &directory.join(name), limit)?;
         }
         copy_private(
             &source.join(PRODUCT_INPUTS),
             &directory.join(PRODUCT_INPUTS),
             MAX_RECORD,
         )?;
-        let args = verifier_args(directory, stage, gh, [commit, tag, run, attempt, inputs])?;
-        let (authorities, verified) = check_platform_release(&args)?;
+        let mut args = candidate_args(directory, stage, gh, [commit, tag, run, attempt, inputs])?;
+        let (authorities, verified) = match authority {
+            [product_admission, platform_admission] => {
+                copy_signed(
+                    Path::new(product_admission),
+                    &directory.join(PRODUCT_ADMISSION),
+                    MAX_RECORD,
+                )?;
+                copy_signed(
+                    Path::new(platform_admission),
+                    &directory.join(PLATFORM_ADMISSION),
+                    MAX_RECORD,
+                )?;
+                append_admissions(&mut args, directory)?;
+                let (digests, verified) = check_platform_release(&args)?;
+                (Authority::Promoted(digests), verified)
+            }
+            [digest] => {
+                let verified = check_candidate_pairing(&args, digest)?;
+                (
+                    Authority::Candidate(CandidateAuthority {
+                        operator_inventory_sha256: digest.clone(),
+                    }),
+                    verified,
+                )
+            }
+            _ => return Err("invalid platform pairing authority".into()),
+        };
         Ok((
             Selection {
-                schema: SCHEMA.into(),
+                schema: schema.into(),
                 platform_source_sha: commit.clone(),
                 platform_release_tag: tag.clone(),
                 platform_run_id: run.clone(),
@@ -141,6 +191,25 @@ fn retain_selection(
             verified,
         ))
     })
+}
+
+fn copy_signed(source: &Path, target: &Path, limit: u64) -> Result<()> {
+    copy_private(source, target, limit)?;
+    for suffix in PROOFS {
+        copy_private(
+            &sidecar(source, suffix),
+            &sidecar(target, suffix),
+            1024 * 1024,
+        )?;
+    }
+    Ok(())
+}
+
+fn hex_digest(digest: &str) -> bool {
+    digest.len() == 64
+        && digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn publish<T>(
@@ -257,7 +326,13 @@ fn read_selection(directory: &Path, digest: &str) -> Result<Selection> {
     let selected: Selection = crate::installer_json::decode(&bytes)
         .and_then(serde_json::from_value)
         .map_err(|_| "invalid retained release selection")?;
-    if selected.schema != SCHEMA {
+    let valid = match &selected.authorities {
+        Authority::Promoted(_) => selected.schema == SCHEMA,
+        Authority::Candidate(authority) => {
+            selected.schema == CANDIDATE_SCHEMA && hex_digest(&authority.operator_inventory_sha256)
+        }
+    };
+    if !valid {
         return Err("invalid retained release selection schema".into());
     }
     Ok(selected)
@@ -274,11 +349,31 @@ fn reopen_with<T>(
     gh: &str,
     verify: impl FnOnce(&[String]) -> Result<(PlatformReleaseDigests, T)>,
 ) -> Result<T> {
+    reopen_selection(directory, digest, stage, gh, |mut args, authority| {
+        let Authority::Promoted(authority) = authority else {
+            return Err("retained platform candidate has no installer admission".into());
+        };
+        append_admissions(&mut args, directory)?;
+        let (digests, checked) = verify(&args)?;
+        if digests != authority {
+            return Err("retained release evidence changed".into());
+        }
+        Ok(checked)
+    })
+}
+
+fn reopen_selection<T>(
+    directory: &Path,
+    digest: &str,
+    stage: &str,
+    gh: &str,
+    verify: impl FnOnce(Vec<String>, Authority) -> Result<T>,
+) -> Result<T> {
     const REFUSED: &str = "retained release evidence changed";
     private_parent(directory)?;
     let held = host_fs::directory(directory, REFUSED)?;
     let selected = read_selection(directory, digest)?;
-    let args = verifier_args(
+    let args = candidate_args(
         directory,
         stage,
         gh,
@@ -290,17 +385,29 @@ fn reopen_with<T>(
             &selected.product_inputs_sha256,
         ],
     )?;
-    let (digests, checked) = verify(&args)?;
-    if digests != selected.authorities {
-        return Err(REFUSED.into());
-    }
+    let checked = verify(args, selected.authorities)?;
     host_fs::require_directory_binding(directory, &held, REFUSED)?;
     read_selection(directory, digest)?;
     Ok(checked)
 }
 
+fn reopen_candidate_with<T>(
+    directory: &Path,
+    digest: &str,
+    stage: &str,
+    gh: &str,
+    verify: impl FnOnce(&[String], &str) -> Result<T>,
+) -> Result<T> {
+    reopen_selection(directory, digest, stage, gh, |args, authority| {
+        let Authority::Candidate(authority) = authority else {
+            return Err("installation does not retain a platform candidate".into());
+        };
+        verify(&args, &authority.operator_inventory_sha256)
+    })
+}
+
 pub(super) fn initialize(installation: &Path, args: &[String]) -> Result<()> {
-    initialize_release(installation, args, |_| Ok(None)).map(|_| ())
+    initialize_release(installation, args, Pairing::Promoted, |_| Ok(None)).map(|_| ())
 }
 
 pub(super) fn initialize_rootless(
@@ -310,7 +417,16 @@ pub(super) fn initialize_rootless(
     engine: &str,
     args: &[String],
 ) -> Result<()> {
-    prepare_rootless(installation, docker, host, engine, args, false).map(|_| ())
+    prepare_rootless(
+        installation,
+        docker,
+        host,
+        engine,
+        args,
+        false,
+        Pairing::Promoted,
+    )
+    .map(|_| ())
 }
 
 pub(super) fn check_rootless(
@@ -358,16 +474,24 @@ fn prepare_rootless(
     engine: &str,
     args: &[String],
     confirm_install: bool,
+    pairing: Pairing,
 ) -> Result<PublishedInstallation<CheckedPlatformRelease>> {
     crate::installer_command::require_rootless_process()?;
     let stage = Path::new(
         args.get(1)
             .ok_or("rootless initialization requires verifier staging")?,
     );
-    if installation.starts_with(stage) || !cfg!(target_arch = "x86_64") {
-        return Err("rootless installation requires Linux amd64 and persistent storage outside verifier staging".into());
+    let source = Path::new(
+        args.first()
+            .ok_or("rootless initialization requires candidate assets")?,
+    );
+    if installation.starts_with(stage)
+        || installation.starts_with(source)
+        || !cfg!(target_arch = "x86_64")
+    {
+        return Err("rootless installation requires Linux amd64 and persistent storage outside release staging".into());
     }
-    initialize_release(installation, args, |release| {
+    initialize_release(installation, args, pairing, |release| {
         let (executable, observed) = observe_rootless(docker, host, engine, stage, release)?;
         if confirm_install {
             crate::installer_command::confirm(installation)?;
@@ -401,12 +525,21 @@ pub(super) fn install_rootless(
     engine: &str,
     args: &[String],
     assume_yes: bool,
+    pairing: Pairing,
 ) -> Result<()> {
     let PublishedInstallation {
         mut state,
         payload: release,
         runtime,
-    } = prepare_rootless(installation, docker, host, engine, args, !assume_yes)?;
+    } = prepare_rootless(
+        installation,
+        docker,
+        host,
+        engine,
+        args,
+        !assume_yes,
+        pairing,
+    )?;
     let runtime = runtime.ok_or("prepared rootless runtime is absent")?;
     state.with_inspection(|view| {
         view.require_path_binding(installation)?;
@@ -434,7 +567,12 @@ pub(super) fn install_rootless(
         &mut state,
         crate::installer_command::RuntimeInvocation {
             operator_sha: &release.operator_sha256,
-            completion: crate::installer_command::RuntimeCompletion::HoldIncomplete,
+            completion: match pairing {
+                Pairing::Promoted => crate::installer_command::RuntimeCompletion::HoldIncomplete,
+                Pairing::Candidate => {
+                    crate::installer_command::RuntimeCompletion::PlatformCandidateObserved
+                }
+            },
         },
         runtime.port_reservation,
     )
@@ -480,12 +618,13 @@ struct PublishedInstallation<T> {
 fn initialize_release(
     installation: &Path,
     args: &[String],
+    pairing: Pairing,
     preflight: impl FnOnce(&CheckedPlatformRelease) -> Result<Option<PreparedRuntime>>,
 ) -> Result<PublishedInstallation<CheckedPlatformRelease>> {
     initialize_with(
         installation,
         |retained| {
-            let (selection_digest, release) = retain_selection(retained, args)?;
+            let (selection_digest, release) = retain_selection(retained, args, pairing)?;
             Ok(Initialization {
                 selection_digest,
                 product: release.product.clone(),
@@ -587,13 +726,39 @@ fn write_bundle_validation(directory: &Path, bytes: &[u8]) -> Result<()> {
         .map_err(|_| "cannot retain bundle validation directory".into())
 }
 
-pub(super) fn check_installation(installation: &Path, stage: &str, gh: &str) -> Result<()> {
+pub(super) fn check_installation(
+    installation: &Path,
+    stage: &str,
+    gh: &str,
+    pairing: Pairing,
+) -> Result<()> {
     check_installation_with(installation, |view, directory, digest| {
-        let checked = reopen_with(directory, digest, stage, gh, check_platform_release)?;
+        let checked = match pairing {
+            Pairing::Promoted => reopen_with(directory, digest, stage, gh, check_platform_release)?,
+            Pairing::Candidate => {
+                reopen_candidate_with(directory, digest, stage, gh, check_candidate_pairing)?
+            }
+        };
         verify_prepared_bundle(view, installation, &checked)?;
         verify_retained_runtime(view, installation, &checked.operator_sha256)?;
         Ok(checked.product)
     })
+}
+
+pub(crate) fn require_candidate_selection(
+    view: &LockedInspection,
+    installation: &Path,
+) -> Result<()> {
+    view.require_path_binding(installation)?;
+    let digest = view
+        .journal()
+        .platform_selection_sha256()
+        .ok_or("installation has no retained platform candidate")?;
+    let selection = read_selection(&installation.join(RETAINED), digest)?;
+    if !matches!(selection.authorities, Authority::Candidate(_)) {
+        return Err("installation does not retain a platform candidate".into());
+    }
+    Ok(())
 }
 
 fn verify_prepared_bundle(
@@ -703,11 +868,25 @@ mod tests {
             platform_run_id: "100".into(),
             platform_run_attempt: "2".into(),
             product_inputs_sha256: "b".repeat(64),
-            authorities: PlatformReleaseDigests {
+            authorities: Authority::Promoted(promoted_authorities()),
+        }
+    }
+
+    fn promoted_authorities() -> PlatformReleaseDigests {
+        PlatformReleaseDigests {
+            operator_inventory_sha256: "c".repeat(64),
+            application_admission_sha256: "d".repeat(64),
+            platform_admission_sha256: "e".repeat(64),
+        }
+    }
+
+    fn candidate_fixture() -> Selection {
+        Selection {
+            schema: CANDIDATE_SCHEMA.into(),
+            authorities: Authority::Candidate(CandidateAuthority {
                 operator_inventory_sha256: "c".repeat(64),
-                application_admission_sha256: "d".repeat(64),
-                platform_admission_sha256: "e".repeat(64),
-            },
+            }),
+            ..fixture()
         }
     }
 
@@ -792,11 +971,11 @@ mod tests {
             ] {
                 assert_eq!(Path::new(&args[index]), directory.join(name));
             }
-            Ok((fixture().authorities, product()))
+            Ok((promoted_authorities(), product()))
         };
         reopen_with(&directory, &digest, "/tools", "/gh", verify).unwrap();
         assert!(reopen_with(&directory, &digest, "/tools", "/gh", |_| {
-            let mut changed = fixture().authorities;
+            let mut changed = promoted_authorities();
             changed.application_admission_sha256 = "f".repeat(64);
             Ok((changed, product()))
         })
@@ -807,6 +986,49 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn candidate_and_promoted_authorities_cannot_be_reopened_interchangeably() {
+        let owner = private_directory();
+        let directory = owner.path().join("retained-candidate");
+        let inventory_digest = "c".repeat(64);
+        let (digest, ()) = publish(&directory, |_| Ok((candidate_fixture(), ()))).unwrap();
+        reopen_candidate_with(&directory, &digest, "/tools", "/gh", |args, expected| {
+            assert_eq!(expected, inventory_digest);
+            assert_eq!(args.len(), 9);
+            assert_eq!(args[8], directory.join(PRODUCT_INVENTORY).to_str().unwrap());
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            reopen_with::<()>(&directory, &digest, "/tools", "/gh", |_| {
+                panic!("an admitted reopen must never verify a candidate")
+            })
+            .is_err()
+        );
+
+        let promoted = owner.path().join("retained-release");
+        let (digest, ()) = publish(&promoted, |_| Ok((fixture(), ()))).unwrap();
+        assert!(
+            reopen_candidate_with::<()>(&promoted, &digest, "/tools", "/gh", |_, _| {
+                panic!("a candidate reopen must never verify an admitted release")
+            })
+            .is_err()
+        );
+
+        let invalid = owner.path().join("wrong-schema");
+        let (digest, ()) = publish(&invalid, |_| {
+            Ok((
+                Selection {
+                    schema: CANDIDATE_SCHEMA.into(),
+                    ..fixture()
+                },
+                (),
+            ))
+        })
+        .unwrap();
+        assert!(read_selection(&invalid, &digest).is_err());
     }
 
     #[test]
@@ -959,7 +1181,7 @@ mod tests {
                             .write_all(b"fixture")
                             .unwrap();
                     }
-                    Ok((fixture(), product()))
+                    Ok((candidate_fixture(), product()))
                 })?;
                 Ok(Initialization {
                     selection_digest,
@@ -1001,9 +1223,14 @@ mod tests {
         published.state.advance(Phase::Provisioning).unwrap();
         assert!(published.state.advance(Phase::Provisioned).is_err());
         drop(published);
+        assert!(
+            check_installation(&installation, "/tools", "/gh", Pairing::Promoted)
+                .is_err_and(|error| error.contains("candidate has no installer admission"))
+        );
         let view = LockedInspection::open(&installation).unwrap();
         assert_eq!(view.journal().phase(), Phase::Provisioning);
         assert_eq!(view.journal().runtime(), Some(&runtime));
+        require_candidate_selection(&view, &installation).unwrap();
         verify_retained_runtime(&view, &installation, &digest).unwrap();
         let installed_operator = installation.join("marty-deploy");
         fs::write(&installed_operator, b"changed executable").unwrap();
