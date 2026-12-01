@@ -27,7 +27,10 @@ pub(crate) const OWNER: &str = "6d72c0ec-ef7d-4b90-90d5-81dc9e296a97";
 const DNS: &str = "helloworld.letsencrypt.org";
 pub(crate) const OBSERVED: u64 = 1_739_989_800;
 pub(crate) const REPLACED: u64 = OBSERVED + 9 * 3600;
-const LEAF: &[u8] = include_bytes!("../../../../tests/fixtures/acme/le-first-shortlived-leaf.pem");
+const LEAF: &[u8] = include_bytes!(concat!(
+    env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+    "/tests/fixtures/acme/le-first-shortlived-leaf.pem"
+));
 
 fn sign(mut certificate: Certificate, key: &EcdsaKeyPair) -> Certificate {
     certificate.signature_algorithm = AlgorithmIdentifierOwned {
@@ -103,9 +106,10 @@ impl Fixture {
         let issuer_key =
             EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, secret.as_ref(), &random)
                 .unwrap();
-        let mut ca = Certificate::from_pem(include_bytes!(
-            "../../../../tests/fixtures/selfhost_ca_issuer_public.pem"
-        ))
+        let mut ca = Certificate::from_pem(include_bytes!(concat!(
+            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+            "/tests/fixtures/selfhost_ca_issuer_public.pem"
+        )))
         .unwrap();
         ca.tbs_certificate.subject =
             Name::from_str(&format!("CN=Marty local CA {}", OWNER.replace('-', ""))).unwrap();

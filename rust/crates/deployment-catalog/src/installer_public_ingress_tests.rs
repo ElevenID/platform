@@ -21,8 +21,14 @@ use x509_cert::{
 pub(crate) const OWNER: &str = "6d72c0ec-ef7d-4b90-90d5-81dc9e296a97";
 pub(crate) const OBSERVED: u64 = 1_739_989_800;
 const DNS: &str = "helloworld.letsencrypt.org";
-const LEAF: &str = include_str!("../../../../tests/fixtures/acme/le-first-shortlived-leaf.pem");
-const INTERMEDIATE: &str = include_str!("../../../../tests/fixtures/acme/le-e6.pem");
+const LEAF: &str = include_str!(concat!(
+    env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+    "/tests/fixtures/acme/le-first-shortlived-leaf.pem"
+));
+const INTERMEDIATE: &str = include_str!(concat!(
+    env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+    "/tests/fixtures/acme/le-e6.pem"
+));
 
 /// Historical public certificate only; this fixture contains no leaf private
 /// key and makes no claim to own the real subject's Transit key or ACME order.
@@ -144,9 +150,10 @@ pub(crate) fn initial_current(plan: &PublicIngressPlan) -> BTreeMap<String, Vec<
     let ca_key =
         EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, secret.as_ref(), &random)
             .unwrap();
-    let mut issuer = Certificate::from_pem(include_bytes!(
-        "../../../../tests/fixtures/selfhost_ca_issuer_public.pem"
-    ))
+    let mut issuer = Certificate::from_pem(include_bytes!(concat!(
+        env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+        "/tests/fixtures/selfhost_ca_issuer_public.pem"
+    )))
     .unwrap();
     issuer.tbs_certificate.subject =
         Name::from_str(&format!("CN=Marty local CA {}", OWNER.replace('-', ""))).unwrap();

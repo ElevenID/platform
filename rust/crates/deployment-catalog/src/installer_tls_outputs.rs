@@ -392,7 +392,10 @@ mod tests {
         root
     }
     fn fixture(path: &Path) {
-        let cert = include_bytes!("../../../../tests/fixtures/selfhost_ca_issuer_public.pem");
+        let cert = include_bytes!(concat!(
+            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+            "/tests/fixtures/selfhost_ca_issuer_public.pem"
+        ));
         for (index, name) in inventory().into_iter().enumerate() {
             let bytes = if name == CA || name.ends_with("_cert") {
                 cert.to_vec()
@@ -448,11 +451,19 @@ mod tests {
         for (name, bytes) in [
             (
                 ".env.selfhost.production.example",
-                include_bytes!("../../../../.env.selfhost.production.example").as_slice(),
+                include_bytes!(concat!(
+                    env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+                    "/.env.selfhost.production.example"
+                ))
+                .as_slice(),
             ),
             (
                 "docker-compose.yml",
-                include_bytes!("../../../../docker-compose.selfhost.prod.yml").as_slice(),
+                include_bytes!(concat!(
+                    env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+                    "/docker-compose.selfhost.prod.yml"
+                ))
+                .as_slice(),
             ),
         ] {
             std::fs::write(bundle.path().join(name), bytes).unwrap();
@@ -553,10 +564,16 @@ mod tests {
     }
     #[test]
     fn shipped_wiring_accepts_actual_files_and_refuses_swaps_and_weak_references() {
-        let example = include_str!("../../../../.env.selfhost.production.example");
+        let example = include_str!(concat!(
+            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+            "/.env.selfhost.production.example"
+        ));
         // Source of the rendered bundle's docker-compose.yml; its explicit
         // substitutions survive the packager's no-interpolate rendering.
-        let compose = include_str!("../../../../docker-compose.selfhost.prod.yml");
+        let compose = include_str!(concat!(
+            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+            "/docker-compose.selfhost.prod.yml"
+        ));
         let fragment = render_text(example, compose).unwrap();
         assert_eq!(fragment.lines().count(), 32);
         assert!(fragment.contains("GATEWAY_TLS_KMS_KEY_NAME=workload-tls-gateway-auth-client\n"));

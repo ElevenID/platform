@@ -422,9 +422,10 @@ mod tests {
                 "ca.crt": values["OPENBAO_TLS_CA_CERT"],
             })
         );
-        let input_catalog: Value = serde_json::from_str(include_str!(
-            "../../../../deploy-config/catalog/secrets.json"
-        ))
+        let input_catalog: Value = serde_json::from_str(include_str!(concat!(
+            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+            "/deploy-config/catalog/secrets.json"
+        )))
         .unwrap();
         for (id, name) in [
             (

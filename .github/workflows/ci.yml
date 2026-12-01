@@ -76,6 +76,8 @@ jobs:
             --target-dir "$scratch/target" --cosign "$scratch/cosign" \
             --gh "$scratch/gh_2.103.2_linux_amd64/bin/gh" --tag v1.1.292 \
             --source-sha ab8c96626100418f8a88a883380e807a575fbe16 --run-id 44026007182 --run-attempt 1
+          printf 'MARTY_OPERATOR_QUALIFICATION_SCRATCH=%s\n' "$scratch" >> "$GITHUB_ENV"
+          trap - EXIT
 
       - name: Check out the pinned application bundle inputs
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -84,6 +86,27 @@ jobs:
           ref: c31f35aa3cef6c3665d3bc22576520fa8aeca6d3
           path: product-inputs
           persist-credentials: false
+      - name: Compile native operator tests and run the frozen CLI suite
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRODUCT_INPUT_SHA: c31f35aa3cef6c3665d3bc22576520fa8aeca6d3
+          CARGO_INCREMENTAL: '0'
+        run: |
+          set -euo pipefail
+          test "$(git -C product-inputs rev-parse HEAD)" = "$PRODUCT_INPUT_SHA"
+          scratch=${MARTY_OPERATOR_QUALIFICATION_SCRATCH:?}
+          python3 scripts/qualify_native_operator.py --directory "$scratch/assets" \
+            --target-dir "$scratch/target" --cosign "$scratch/cosign" \
+            --gh "$scratch/gh_2.103.2_linux_amd64/bin/gh" --tag v1.1.292 \
+            --source-sha ab8c96626100418f8a88a883380e807a575fbe16 --run-id 44026007182 --run-attempt 1 \
+            --test-product-repo "$GITHUB_WORKSPACE/product-inputs"
+      - name: Retire native operator qualification scratch
+        if: always() && env.MARTY_OPERATOR_QUALIFICATION_SCRATCH != ''
+        run: |
+          set -euo pipefail
+          scratch=${MARTY_OPERATOR_QUALIFICATION_SCRATCH:?}
+          [[ "$scratch" == "$RUNNER_TEMP"/native-operator.* && -d "$scratch" && ! -L "$scratch" ]]
+          rm -rf -- "$scratch"
       - name: Qualify the platform packager with the application inputs
         env:
           PRODUCT_INPUT_SHA: c31f35aa3cef6c3665d3bc22576520fa8aeca6d3

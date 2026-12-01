@@ -28,9 +28,7 @@ fn layer(bundle: &Path, name: &str) -> BoundFile {
     } else {
         name
     };
-    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
-        .join(source_name);
+    let source = Path::new(env!("MARTY_OPERATOR_TEST_PRODUCT_REPO")).join(source_name);
     fs::copy(&source, &path)
         .unwrap_or_else(|error| panic!("fixture layer {}: {error}", source.display()));
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();

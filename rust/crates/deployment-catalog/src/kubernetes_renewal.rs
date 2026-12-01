@@ -1399,10 +1399,12 @@ mod runtime {
                     use spki::der::{DecodePem, EncodePem};
                     use std::time::UNIX_EPOCH;
                     let now = Duration::from_secs(1_800_000_000);
-                    let mut certificate = x509_cert::Certificate::from_pem(include_bytes!(
-                        "../../../../tests/fixtures/selfhost_ca_issuer_public.pem"
-                    ))
-                    .unwrap();
+                    let mut certificate =
+                        x509_cert::Certificate::from_pem(include_bytes!(concat!(
+                            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+                            "/tests/fixtures/selfhost_ca_issuer_public.pem"
+                        )))
+                        .unwrap();
                     certificate.tbs_certificate.validity.not_before =
                         (UNIX_EPOCH + now).try_into().unwrap();
                     certificate.tbs_certificate.validity.not_after =

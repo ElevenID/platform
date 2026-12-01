@@ -444,9 +444,10 @@ fn retry_after_success_and_failure_preserve_server_lower_bounds() {
 
 #[test]
 fn certificate_identifier_uses_der_integer_contents_with_leading_zero() {
-    let mut leaf = Certificate::from_pem(include_bytes!(
-        "../../../../tests/fixtures/selfhost_ca_issuer_public.pem"
-    ))
+    let mut leaf = Certificate::from_pem(include_bytes!(concat!(
+        env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+        "/tests/fixtures/selfhost_ca_issuer_public.pem"
+    )))
     .unwrap();
     leaf.tbs_certificate.serial_number = SerialNumber::new(&[0x87, 0x65, 0x43, 0x21]).unwrap();
     let authority = AuthorityKeyIdentifier {

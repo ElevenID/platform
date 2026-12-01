@@ -39,23 +39,31 @@ const HELPER_IDENTITY: &str = crate::installer_development_image::HELPER_IDENTIT
 const LAYERS: [(&str, &[u8]); 4] = [
     (
         "deploy-config/compose/selfhost-installer/compose.bootstrap.yml",
-        include_bytes!(
-            "../../../../deploy-config/compose/selfhost-installer/compose.bootstrap.yml"
-        ),
+        include_bytes!(concat!(
+            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+            "/deploy-config/compose/selfhost-installer/compose.bootstrap.yml"
+        )),
     ),
     (
         "deploy-config/compose/selfhost-installer/compose.installer.yml",
-        include_bytes!(
-            "../../../../deploy-config/compose/selfhost-installer/compose.installer.yml"
-        ),
+        include_bytes!(concat!(
+            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+            "/deploy-config/compose/selfhost-installer/compose.installer.yml"
+        )),
     ),
     (
         "deploy-config/compose/selfhost-installer/compose.runtime.yml",
-        include_bytes!("../../../../deploy-config/compose/selfhost-installer/compose.runtime.yml"),
+        include_bytes!(concat!(
+            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+            "/deploy-config/compose/selfhost-installer/compose.runtime.yml"
+        )),
     ),
     (
         "docker/openbao-selfhost-installer.hcl",
-        include_bytes!("../../../../docker/openbao-selfhost-installer.hcl"),
+        include_bytes!(concat!(
+            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+            "/docker/openbao-selfhost-installer.hcl"
+        )),
     ),
 ];
 

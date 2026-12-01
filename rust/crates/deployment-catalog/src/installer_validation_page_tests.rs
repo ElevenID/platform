@@ -23,8 +23,8 @@ fn external_application_routing_never_counts_wrong_redirects_or_session_cookies(
 
 fn built_page() -> String {
     include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../ui/index.html"
+        env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+        "/ui/index.html"
     ))
     .replace("/src/index.jsx", "/assets/index-a1B_2.js")
     .replace(
@@ -51,8 +51,8 @@ fn emitted_configuration(
     std::fs::write(source.join("index.html"), built_page()).unwrap();
     std::fs::write(source.join("console/index.html"), built_page()).unwrap();
     let mut script = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../scripts/ui-selfhost-start.sh"
+        env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+        "/scripts/ui-selfhost-start.sh"
     ))
     .to_owned();
     // Exercise the actual emitter; only its unrelated secret loader and static

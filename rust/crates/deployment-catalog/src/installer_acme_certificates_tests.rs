@@ -2,8 +2,10 @@ use super::*;
 use x509_cert::ext::Extension;
 
 const OWNER: &str = "b0aef1cc-14a3-4474-9b35-6d710eb6b516";
-const PUBLIC_ROOT: &[u8] =
-    include_bytes!("../../../../tests/fixtures/selfhost_ca_issuer_public.pem");
+const PUBLIC_ROOT: &[u8] = include_bytes!(concat!(
+    env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+    "/tests/fixtures/selfhost_ca_issuer_public.pem"
+));
 const OBSERVED: u64 = 1_800_000_000;
 
 fn identity(ip: Option<&str>) -> CertificateIdentity {

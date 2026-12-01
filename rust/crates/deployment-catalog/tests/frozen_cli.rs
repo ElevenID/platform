@@ -6,8 +6,7 @@ use std::process::Command;
 
 #[test]
 fn matches_frozen_python_cli_cases() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
+    let root = PathBuf::from(env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"))
         .canonicalize()
         .unwrap();
     let source = root.join("contracts/deployment-catalog-cli-behavior.json");
@@ -72,8 +71,7 @@ fn matches_frozen_python_cli_cases() {
 
 #[test]
 fn secret_metadata_selector_never_exposes_new_value_fields() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
+    let root = PathBuf::from(env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"))
         .canonicalize()
         .unwrap();
     let mut catalog = Catalog::load(root).unwrap();
@@ -100,8 +98,7 @@ fn secret_metadata_selector_never_exposes_new_value_fields() {
 
 #[test]
 fn malformed_catalog_lists_fail_validation_before_operator_use() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
+    let root = PathBuf::from(env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"))
         .canonicalize()
         .unwrap();
     let mut catalog = Catalog::load(root).unwrap();
@@ -123,8 +120,7 @@ fn malformed_catalog_lists_fail_validation_before_operator_use() {
 
 #[test]
 fn malformed_service_descriptor_fails_validation_before_operator_use() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
+    let root = PathBuf::from(env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"))
         .canonicalize()
         .unwrap();
     let mut catalog = Catalog::load(root).unwrap();
@@ -139,8 +135,7 @@ fn malformed_service_descriptor_fails_validation_before_operator_use() {
 
 #[test]
 fn malformed_truthy_service_group_fails_validation_before_operator_use() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
+    let root = PathBuf::from(env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"))
         .canonicalize()
         .unwrap();
     let mut catalog = Catalog::load(root).unwrap();
@@ -159,8 +154,7 @@ fn malformed_truthy_service_group_fails_validation_before_operator_use() {
 
 #[test]
 fn explicit_non_string_lifecycle_is_not_running() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
+    let root = PathBuf::from(env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"))
         .canonicalize()
         .unwrap();
     let mut catalog = Catalog::load(root).unwrap();
@@ -183,8 +177,7 @@ fn explicit_non_string_lifecycle_is_not_running() {
 
 #[test]
 fn malformed_metadata_descriptors_fail_validation_before_operator_use() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
+    let root = PathBuf::from(env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"))
         .canonicalize()
         .unwrap();
     let mut catalog = Catalog::load(root).unwrap();
@@ -210,8 +203,7 @@ fn malformed_metadata_descriptors_fail_validation_before_operator_use() {
 
 #[test]
 fn equals_style_options_match_frozen_spaced_options() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
+    let root = PathBuf::from(env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"))
         .canonicalize()
         .unwrap();
     let root = root.to_string_lossy();

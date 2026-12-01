@@ -153,9 +153,10 @@ fn rerun_does_not_replace_a_service_or_restore_a_default_changed_in_ui() {
 fn canonical_registry_vector_is_accepted_without_rewriting_a_normalized_service() {
     // This is the same expected document exercised by Signing Keys' golden
     // normalizer test, not an installer-owned copy of provider normalization.
-    let vectors: Value = serde_json::from_str(include_str!(
-        "../../../services/signing-keys/tests/fixtures/registry_vectors.json"
-    ))
+    let vectors: Value = serde_json::from_str(include_str!(concat!(
+        env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+        "/rust/services/signing-keys/tests/fixtures/registry_vectors.json"
+    )))
     .unwrap();
     let normalized = vectors["normalize_service_cases"]
         .as_array()

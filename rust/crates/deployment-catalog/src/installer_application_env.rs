@@ -445,7 +445,10 @@ mod tests {
         })
         .unwrap()
     }
-    const COMPOSE: &str = include_str!("../../../../docker-compose.selfhost.prod.yml");
+    const COMPOSE: &str = include_str!(concat!(
+        env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+        "/docker-compose.selfhost.prod.yml"
+    ));
     fn parameters() -> ApplicationParameters {
         ApplicationParameters {
             installation: PathBuf::from("/private/marty $literal #path"),

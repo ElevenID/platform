@@ -52,8 +52,10 @@ const CA: &str = "https://acme-staging-v02.api.letsencrypt.org";
 const TERMS: &str = "https://letsencrypt.org/documents/LE-SA-v1.6-August-18-2025.pdf";
 const DNS: &str = "login.example.com";
 const IP: &str = "203.0.113.7";
-const ROOT_TEMPLATE: &[u8] =
-    include_bytes!("../../../../tests/fixtures/selfhost_ca_issuer_public.pem");
+const ROOT_TEMPLATE: &[u8] = include_bytes!(concat!(
+    env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+    "/tests/fixtures/selfhost_ca_issuer_public.pem"
+));
 const ECDSA_SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.2");
 
 struct TestSigner {

@@ -173,7 +173,13 @@ The workspace-level tests can still build the other platform crates without
 obtaining a product release. The required Linux Rust job authenticates the
 immutable v1.1.292 installer, builds the operator using only the seven staged
 inputs, and compares its CLI help to the frozen contract before checking out
-application fixtures for packager tests.
+application fixtures. The same job compiles the operator test targets against
+that pinned fixture checkout and runs the frozen CLI suite. Test fixture paths
+are scoped to test compilation and invocation.
+
+The operator uses only public-key conversion from Marty Core. The standalone
+lockfile requires public Marty Core and MMF Git sources. It excludes the
+private SSI fork and the ECDSA implementation.
 
 The initial source combines application PR heads `c2da8cce` (shared crates),
 `9620dff2` (packager), and `a416b4dc` (verified build inputs). Application

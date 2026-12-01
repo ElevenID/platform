@@ -386,9 +386,10 @@ mod tests {
 
     #[test]
     fn lifetime_preserves_exact_overlap_and_fractional_clock_boundaries() {
-        let mut cert = Certificate::from_pem(include_bytes!(
-            "../../../../tests/fixtures/selfhost_ca_issuer_public.pem"
-        ))
+        let mut cert = Certificate::from_pem(include_bytes!(concat!(
+            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+            "/tests/fixtures/selfhost_ca_issuer_public.pem"
+        )))
         .unwrap();
         let now = Duration::from_secs(1_800_000_000);
         cert.tbs_certificate.validity.not_before = (UNIX_EPOCH + now).try_into().unwrap();

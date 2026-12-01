@@ -691,7 +691,7 @@ fn status_reports_uncertain_journal_without_checkout_or_secret_values() {
 
 #[test]
 fn deployment_validation_preserves_catalog_validate_and_refuses_mutating_options() {
-    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let repo = std::path::Path::new(env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"));
     let output = Command::new(env!("CARGO_BIN_EXE_marty-deploy"))
         .arg("validate")
         .arg("--repo-root")

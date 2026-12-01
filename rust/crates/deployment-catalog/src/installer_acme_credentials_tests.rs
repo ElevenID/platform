@@ -19,8 +19,10 @@ use std::{
 };
 
 const CLUSTER: &str = "ba4ea6d7-1a04-4575-a331-e1b0ea178426";
-const PUBLIC_ROOT: &[u8] =
-    include_bytes!("../../../../tests/fixtures/selfhost_ca_issuer_public.pem");
+const PUBLIC_ROOT: &[u8] = include_bytes!(concat!(
+    env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+    "/tests/fixtures/selfhost_ca_issuer_public.pem"
+));
 
 fn public() -> Vec<u8> {
     // Unit-only arbitrary public points; actual ingress/account custody in the

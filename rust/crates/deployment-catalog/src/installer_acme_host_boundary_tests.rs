@@ -61,9 +61,10 @@ fn initial_ingress_evidence(
     let ca_key =
         EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, secret.as_ref(), &random)
             .unwrap();
-    let mut ca = Certificate::from_pem(include_bytes!(
-        "../../../../tests/fixtures/selfhost_ca_issuer_public.pem"
-    ))
+    let mut ca = Certificate::from_pem(include_bytes!(concat!(
+        env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+        "/tests/fixtures/selfhost_ca_issuer_public.pem"
+    )))
     .unwrap();
     let mut leaf_spki = ca.tbs_certificate.subject_public_key_info.clone();
     if let Some(public) = public_leaf {
@@ -339,8 +340,10 @@ fn boundary_fixture_with_staging(staging: bool) -> Boundary {
     files::set_permissions(&bundle, files::Permissions::from_mode(0o700)).unwrap();
     let layer = bundle.join(LAYER);
     files::create_dir_all(layer.parent().unwrap()).unwrap();
-    let layer_bytes =
-        include_bytes!("../../../../deploy-config/compose/selfhost-installer/compose.acme.yml");
+    let layer_bytes = include_bytes!(concat!(
+        env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+        "/deploy-config/compose/selfhost-installer/compose.acme.yml"
+    ));
     private_file(&layer, layer_bytes, 0o644);
     let image = format!(
         "ghcr.io/elevenid/marty-ui-oss/services@sha256:{}",

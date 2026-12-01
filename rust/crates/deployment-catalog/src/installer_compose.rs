@@ -1136,9 +1136,7 @@ mod tests {
                 let path = bundle.join(name);
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
                 fs::copy(
-                    Path::new(env!("CARGO_MANIFEST_DIR"))
-                        .join("../../..")
-                        .join(name),
+                    Path::new(env!("MARTY_OPERATOR_TEST_PRODUCT_REPO")).join(name),
                     &path,
                 )
                 .unwrap();

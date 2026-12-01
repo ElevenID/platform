@@ -6,8 +6,10 @@ use std::{
     os::unix::fs::{symlink, PermissionsExt},
 };
 
-const PUBLIC_ROOT: &[u8] =
-    include_bytes!("../../../../tests/fixtures/selfhost_ca_issuer_public.pem");
+const PUBLIC_ROOT: &[u8] = include_bytes!(concat!(
+    env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+    "/tests/fixtures/selfhost_ca_issuer_public.pem"
+));
 
 struct Fixture {
     _files: tempfile::TempDir,

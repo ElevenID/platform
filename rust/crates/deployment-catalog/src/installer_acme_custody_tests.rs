@@ -12,8 +12,10 @@ use spki::der::{pem::LineEnding, DecodePem, Encode, EncodePem};
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
 
 const OWNER: &str = "b0aef1cc-14a3-4474-9b35-6d710eb6b516";
-const PUBLIC_ROOT: &[u8] =
-    include_bytes!("../../../../tests/fixtures/selfhost_ca_issuer_public.pem");
+const PUBLIC_ROOT: &[u8] = include_bytes!(concat!(
+    env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+    "/tests/fixtures/selfhost_ca_issuer_public.pem"
+));
 
 fn public() -> Vec<u8> {
     x509_cert::Certificate::from_pem(PUBLIC_ROOT)

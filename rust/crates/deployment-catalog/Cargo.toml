@@ -82,7 +82,7 @@ flate2 = "1.1.9"
 http = "1"
 http-body-util = "0.1"
 marty-acme-client = { path = "../acme-client" }
-marty-crypto = { version = "=0.2.2", git = "https://github.com/ElevenID/marty-core", rev = "73256b72345b439a367de3f084ee00c1bef8c837", default-features = false, features = ["kms-only", "ecdsa-verification", "jwk", "x509-parsing"] }
+marty-crypto = { version = "=0.2.2", git = "https://github.com/ElevenID/marty-core", rev = "73256b72345b439a367de3f084ee00c1bef8c837", default-features = false, features = ["kms-only", "jwk"] }
 marty-managed-key-reference = { path = "../managed-key-reference" }
 marty-openbao-http = { path = "../openbao-http" }
 marty-passport-tenant-config = { path = "../passport-tenant-config" }
@@ -108,7 +108,3 @@ uuid = { version = "1", features = ["serde", "v4", "v5"] }
 webpki-roots = "1.0.10"
 x509-cert = { version = "0.2.5", features = ["builder", "pem"] }
 zip = { version = "=9.0.5", default-features = false, features = ["deflate-flate2"] }
-
-[patch.crates-io]
-elliptic-curve = { git = "https://github.com/ElevenID/marty-core", rev = "73256b72345b439a367de3f084ee00c1bef8c837" }
-ecdsa = { git = "https://github.com/ElevenID/ssi-elevenid", rev = "b1782727dff91f659622ebf1c45f582b72ff3840" }

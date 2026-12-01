@@ -495,8 +495,8 @@ esac
     #[test]
     fn readiness_matches_installer_ingress_and_saved_gateway_configuration() {
         let compose = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../docker-compose.selfhost.prod.yml"
+            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+            "/docker-compose.selfhost.prod.yml"
         ));
         let raw = compose
             .lines()
@@ -522,8 +522,8 @@ esac
         assert!(!readiness_valid(&ready, &required));
 
         let agent = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../deploy-config/compose/selfhost-installer/feature-profile/compose.agent-trust.yml"
+            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+            "/deploy-config/compose/selfhost-installer/feature-profile/compose.agent-trust.yml"
         ));
         let agent_raw = agent
             .lines()
@@ -574,8 +574,8 @@ esac
             assert!(parse_required_services(bad).is_err());
         }
         assert!(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../docker/nginx-selfhost.prod.conf.template"
+            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+            "/docker/nginx-selfhost.prod.conf.template"
         ))
         .contains("location = /health/ready"));
     }

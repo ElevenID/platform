@@ -27,7 +27,7 @@ def qualify(args: argparse.Namespace) -> str:
         )
         receipt_digest = hashlib.sha256((inputs / RECEIPT).read_bytes()).hexdigest()
         env = os.environ.copy()
-        for name in ("MARTY_DEPLOY_SOURCE_SHA", "MARTY_DEPLOY_RELEASE_TAG"):
+        for name in ("MARTY_DEPLOY_SOURCE_SHA", "MARTY_DEPLOY_RELEASE_TAG", "MARTY_OPERATOR_TEST_PRODUCT_REPO"):
             env.pop(name, None)
         env.update(
             MARTY_OPERATOR_PRODUCT_INPUTS_DIR=str(inputs),
@@ -35,11 +35,9 @@ def qualify(args: argparse.Namespace) -> str:
             CARGO_PROFILE_DEV_DEBUG="0",
         )
         target = args.target_dir.resolve()
-        subprocess.run(
-            ["cargo", "+1.95.0", "build", "--locked", "--manifest-path", str(MANIFEST),
-             "--target-dir", str(target), "--bin", "marty-deploy"],
-            cwd=ROOT, env=env, check=True,
-        )
+        cargo = ["cargo", "+1.95.0"]
+        build_options = ["--locked", "--manifest-path", str(MANIFEST), "--target-dir", str(target)]
+        subprocess.run([*cargo, "build", *build_options, "--bin", "marty-deploy"], cwd=ROOT, env=env, check=True)
         executable = target / "debug" / ("marty-deploy.exe" if os.name == "nt" else "marty-deploy")
         expected = json.loads((ROOT / "contracts/deployment-catalog-cli-help.json").read_bytes())
         for command in ("root", "kubernetes-application-token-contract"):
@@ -47,6 +45,14 @@ def qualify(args: argparse.Namespace) -> str:
             output = subprocess.check_output([str(executable), *arguments, "--help"], cwd=scratch)
             if output.decode("utf-8") != expected[command]:
                 raise ValueError(f"native operator help differs for {command}")
+        if args.test_product_repo is not None:
+            product = args.test_product_repo.resolve(strict=True)
+            if not (product / "deploy-config/catalog/services.json").is_file():
+                raise ValueError("operator test fixtures require a product root with its service catalog")
+            env["MARTY_OPERATOR_TEST_PRODUCT_REPO"] = str(product)
+            env["CARGO_PROFILE_TEST_DEBUG"] = "0"
+            subprocess.run([*cargo, "test", *build_options, "--no-run"], cwd=ROOT, env=env, check=True)
+            subprocess.run([*cargo, "test", *build_options, "--test", "frozen_cli"], cwd=ROOT, env=env, check=True)
     return receipt_digest
 
 
@@ -54,6 +60,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("directory", "target-dir", "gh", "cosign"):
         parser.add_argument(f"--{flag}", type=Path, required=True)
+    parser.add_argument("--test-product-repo", type=Path, help="compile tests and run the frozen CLI suite")
     for flag in ("source-sha", "tag"):
         parser.add_argument(f"--{flag}", required=True)
     for flag in ("run-id", "run-attempt"):
