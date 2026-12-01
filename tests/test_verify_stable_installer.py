@@ -47,7 +47,25 @@ def test_every_asset_including_inventory_requires_the_original_producer(stage, m
         assert proof.name == subject.name + ".provenance.jsonl"
         assert options == {**{key: value for key, value in args.items() if key != "tag"},
                            "workflow": stable.WORKFLOW,
+                           "producer_repository": stable.REPOSITORY,
                            "signature_bundle": directory / (subject.name + ".sigstore.json")}
+
+
+def test_renamed_inventory_must_match_the_independently_selected_producer(stage, monkeypatch):
+    directory, inventory, args = stage
+    renamed = "ElevenID/application"
+    calls = []
+    monkeypatch.setattr(stable, "verify_subject", lambda *_args, **kw: calls.append(kw))
+    with pytest.raises(ValueError, match="inventory identity"):
+        stable.verify_release(directory, **args, producer_repository=renamed)
+    inventory["repository"] = renamed
+    (directory / stable.INVENTORY).write_text(json.dumps(inventory), encoding="utf-8")
+    with pytest.raises(ValueError, match="inventory identity"):
+        stable.verify_release(directory, **args)
+    assert calls == []
+    assert stable.verify_release(directory, **args, producer_repository=renamed) == inventory
+    assert len(calls) == 5
+    assert all(options["producer_repository"] == renamed for options in calls)
 
 
 @pytest.mark.parametrize("fault", ["digest", "attempt", "duplicate", "image", "signature"])

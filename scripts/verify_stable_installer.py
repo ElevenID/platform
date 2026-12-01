@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import re
 
-from verify_installer_provenance import REPOSITORY, local_file, verify_subject
+from verify_installer_provenance import PRODUCER_REPOSITORIES, REPOSITORY, local_file, verify_subject
 from verify_product_candidate import read_json, require
 
 WORKFLOW = ".github/workflows/cd.yml"
@@ -29,12 +29,14 @@ IMAGE = re.compile(r"[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}")
 
 
 def verify_release(directory: Path, *, source_sha: str, tag: str, run_id: int,
-                   run_attempt: int, gh: Path, cosign: Path) -> dict:
+                   run_attempt: int, gh: Path, cosign: Path,
+                   producer_repository: str = REPOSITORY) -> dict:
     """Return verified inventory data for the exact selected stable release.
 
     The caller authenticates the verifier binaries and excludes concurrent
     writers from the private stage until verification and consumption finish.
     """
+    require(producer_repository in PRODUCER_REPOSITORIES, "invalid expected installer repository")
     require(re.fullmatch(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", tag)
             is not None, "an exact stable release tag is required")
     for value in (run_id, run_attempt):
@@ -42,7 +44,7 @@ def verify_release(directory: Path, *, source_sha: str, tag: str, run_id: int,
     local_file(directory / INVENTORY, private=True, maximum=64 * 1024)
     inventory = read_json((directory / INVENTORY).read_bytes())
     expected = {
-        "schema": "elevenid.installer-inventory/v1", "repository": REPOSITORY,
+        "schema": "elevenid.installer-inventory/v1", "repository": producer_repository,
         "source_sha": source_sha, "release_tag": tag, "platform": "linux/amd64",
         "build_run_id": run_id, "build_run_attempt": run_attempt,
     }
@@ -85,13 +87,16 @@ def verify_release(directory: Path, *, source_sha: str, tag: str, run_id: int,
         local_file(proof, private=True, maximum=SIDECAR_LIMIT)
         local_file(signature, private=True, maximum=SIDECAR_LIMIT)
         verify_subject(directory / name, proof, gh=gh, cosign=cosign, signature_bundle=signature,
-                       workflow=WORKFLOW, source_sha=source_sha, run_id=run_id, run_attempt=run_attempt)
+                       workflow=WORKFLOW, source_sha=source_sha, run_id=run_id, run_attempt=run_attempt,
+                       producer_repository=producer_repository)
     return inventory
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, required=True)
+    parser.add_argument("--producer-repository", choices=PRODUCER_REPOSITORIES, default=REPOSITORY,
+                        help="expected original signer repository from the selected release record")
     for argument in ("source-sha", "tag"):
         parser.add_argument("--" + argument, required=True)
     for argument in ("run-id", "run-attempt"):
