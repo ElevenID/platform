@@ -16,6 +16,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[path = "installer_platform_release_retention.rs"]
+mod platform_release_retention;
+
 pub type Result<T> = std::result::Result<T, String>;
 const COSIGN_SHA: &str = "424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa";
 // Extracted from the bootstrap-pinned gh2.103.2 archive, SHA62ccf747...959c8.
@@ -241,6 +244,28 @@ fn product_repository(product: &release::Inventory) -> Result<&'static str> {
 
 /// Verify a promoted pairing without creating installation state or running it.
 pub fn verify_platform_release(args: &[String]) -> Result<()> {
+    match args {
+        [mode, directory, digest, stage, gh] if mode == "--retained" => {
+            platform_release_retention::reopen(Path::new(directory), digest, stage, gh)
+        }
+        [mode, directory, inputs @ ..] if mode == "--retain" => {
+            let digest = platform_release_retention::retain(Path::new(directory), inputs)?;
+            println!("{digest}");
+            Ok(())
+        }
+        _ => check_platform_release(args).map(|_| ()),
+    }
+}
+
+#[derive(Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct PlatformReleaseDigests {
+    operator_inventory_sha256: String,
+    application_admission_sha256: String,
+    platform_admission_sha256: String,
+}
+
+fn check_platform_release(args: &[String]) -> Result<PlatformReleaseDigests> {
     let [candidate @ .., product_admission, platform_admission] = args else {
         return Err("platform release verification requires both admission records".into());
     };
@@ -292,7 +317,11 @@ pub fn verify_platform_release(args: &[String]) -> Result<()> {
             return Err("admission changed during verification".into());
         }
     }
-    Ok(())
+    Ok(PlatformReleaseDigests {
+        operator_inventory_sha256: release::sha256(&candidate.operator_inventory_bytes),
+        application_admission_sha256: release::sha256(&product_bytes),
+        platform_admission_sha256: release::sha256(&platform_bytes),
+    })
 }
 
 pub(crate) fn read_private_record(path: &Path) -> Result<Vec<u8>> {

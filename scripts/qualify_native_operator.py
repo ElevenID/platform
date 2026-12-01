@@ -85,7 +85,7 @@ def qualify(args: argparse.Namespace) -> str:
             env["CARGO_PROFILE_TEST_DEBUG"] = "0"
             subprocess.run([*cargo, "test", *build_options, "--no-run"], cwd=ROOT, env=env, check=True)
             subprocess.run([*cargo, "test", *build_options, "--test", "frozen_cli"], cwd=ROOT, env=env, check=True)
-            subprocess.run([*cargo, "test", *build_options, "--lib", "installer_verify::tests"],
+            subprocess.run([*cargo, "test", *build_options, "--lib", "installer_verify::"],
                            cwd=ROOT, env=env, check=True)
             subprocess.run([*cargo, "test", *build_options, "--lib", "installer_release::tests"],
                            cwd=ROOT, env=env, check=True)

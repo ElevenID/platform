@@ -210,6 +210,14 @@ the application admission and platform admission paths. A publishing workflow
 and the installation and retained-state consumers must qualify the new
 admission before the bootstrap selects this path.
 
+Pass `--retain DIRECTORY` before the selection inputs to publish a new private
+directory containing the verified executable, release and admission records,
+proofs, and a selection record. The command prints the selection record's
+SHA-256 for the caller to retain independently. The form
+`verify-platform-release --retained DIRECTORY SHA256 TOOLS_DIR GH` authenticates
+the retained evidence again and checks it against that independently retained
+digest. The application and platform admission identities remain separate.
+
 ## Shared identity crates
 
 The platform workspace builds `marty-managed-key-reference` and
