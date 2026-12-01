@@ -19,10 +19,21 @@ from typing import Callable
 REPOSITORY = "ElevenID/marty-ui"
 PRODUCER_REPOSITORIES = (REPOSITORY, "ElevenID/application")
 REPOSITORY_ID = "1140864197"
+PLATFORM_OPERATOR_REPOSITORY = "ElevenID/platform"
+PLATFORM_OPERATOR_REPOSITORY_ID = "1459541945"
+PLATFORM_OPERATOR_WORKFLOW = ".github/workflows/operator-release.yml"
 ISSUER = "https://token.actions.githubusercontent.com"
 REF = "refs/heads/main"
 MAX_OUTPUT = 4 * 1024 * 1024
 Run = Callable[[list[str]], str]
+
+
+def producer_identifier(repository: str, workflow: str) -> str:
+    if repository in PRODUCER_REPOSITORIES and workflow != PLATFORM_OPERATOR_WORKFLOW:
+        return REPOSITORY_ID
+    if (repository, workflow) == (PLATFORM_OPERATOR_REPOSITORY, PLATFORM_OPERATOR_WORKFLOW):
+        return PLATFORM_OPERATOR_REPOSITORY_ID
+    raise ValueError("invalid expected installer identity")
 
 
 def command(args: list[str]) -> str:
@@ -72,8 +83,7 @@ def verified_certificate(output: str, *, workflow: str, source_sha: str,
             result[key] = value
         return result
 
-    if producer_repository not in PRODUCER_REPOSITORIES:
-        raise ValueError("invalid expected installer repository")
+    repository_id = producer_identifier(producer_repository, workflow)
     if not isinstance(output, str) or len(output) > MAX_OUTPUT:
         raise ValueError("invalid verifier output")
     try:
@@ -91,7 +101,7 @@ def verified_certificate(output: str, *, workflow: str, source_sha: str,
             "sourceRepositoryURI": f"https://github.com/{producer_repository}",
             "sourceRepositoryDigest": source_sha,
             "sourceRepositoryRef": REF,
-            "sourceRepositoryIdentifier": REPOSITORY_ID,
+            "sourceRepositoryIdentifier": repository_id,
             "buildSignerURI": f"https://github.com/{producer_repository}/{workflow}@{REF}",
         }
         if not isinstance(certificate, dict) or any(certificate.get(k) != v for k, v in expected.items()):
@@ -115,8 +125,8 @@ def verify_subject(subject: Path, bundle: Path, *, gh: Path, workflow: str,
     The gh bundle must be the local SLSA bundle, not a URL or API lookup.
     Select producer_repository from independent release metadata, never from the bundle.
     """
-    if (producer_repository not in PRODUCER_REPOSITORIES
-            or not isinstance(source_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", source_sha)
+    producer_identifier(producer_repository, workflow)
+    if (not isinstance(source_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", source_sha)
             or not isinstance(workflow, str)
             or not re.fullmatch(r"\.github/workflows/[A-Za-z0-9_-]+\.ya?ml", workflow)
             or type(run_id) is not int or run_id <= 0

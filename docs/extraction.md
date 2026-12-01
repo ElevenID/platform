@@ -84,6 +84,18 @@ expansion or installed-state migration is claimed by the local test results.
 
 The platform bootstrap incorporates the external PostgreSQL and feature profile inputs from source PRs [#2060](https://github.com/ElevenID/marty-ui/pull/2060) and [#2099](https://github.com/ElevenID/marty-ui/pull/2099). The current script matches [the reviewed application source](https://github.com/ElevenID/marty-ui/blob/c31f35aa3cef6c3665d3bc22576520fa8aeca6d3/install.sh) at Git blob `3f7bb46f2e9c533555acada3d6d8b44eb05a2b64`. The source map above describes the initial import. The argument validation and operator handoff tests accompany this update.
 
+## Platform operator provenance
+
+The standalone operator verifier requires an exact platform release tag,
+source commit, workflow run and attempt, and the digest of the independently
+authenticated product input receipt. It checks the binary and its inventory
+against the GitHub-hosted `ElevenID/platform` operator release workflow on
+`refs/heads/main` and repository ID `1459541945`.
+
+The application bundle and historical installer retain their existing
+producer checks. A platform operator release and bootstrap cutover still
+require protected signing and installer lifecycle qualification.
+
 ## Retained stable installer verification
 
 On December 1, 2026, the platform verifier at `3c55dc7b` authenticated the
