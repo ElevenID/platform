@@ -45,7 +45,6 @@ jobs:
       attestations: write
       id-token: write
     env:
-      ROOT: ${{ runner.temp }}/operator-release
       PLATFORM_TAG: ${{ inputs.platform_tag }}
       PRODUCT_REPOSITORY: ${{ inputs.product_repository }}
       PRODUCT_TAG: ${{ inputs.product_tag }}
@@ -58,6 +57,8 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Select the runner scratch directory
+        run: printf 'ROOT=%s/operator-release\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Build from the exact authenticated application release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -119,7 +120,7 @@ jobs:
           path: ${{ env.ROOT }}/subjects/
           if-no-files-found: error
       - name: Retire the candidate build scratch
-        if: always()
+        if: always() && env.ROOT != ''
         run: |
           set -euo pipefail
           [[ "$ROOT" == "$RUNNER_TEMP"/operator-release && ! -L "$ROOT" ]]
