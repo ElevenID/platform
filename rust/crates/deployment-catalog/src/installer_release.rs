@@ -180,7 +180,6 @@ pub(crate) fn bind_platform_admission(
             && sha(&record.promotion_source_sha, 40)
             && positive(record.promotion_run_id)
             && positive(record.promotion_run_attempt)
-            && record.acceptance.staged.run_id != record.acceptance.published.run_id
             && record.acceptance.staged.sha256 != record.acceptance.published.sha256,
         "platform admission differs from the selected release or its promotion",
     )?;
@@ -1141,6 +1140,12 @@ mod tests {
         assert!(bind_platform_admission(&admitted, operator_inventory, &changed_product).is_err());
 
         let mut repeated = admission;
+        // Existing promotion can collect both distinct phase reports in one run.
+        repeated["acceptance"]["published"]["run_id"] =
+            repeated["acceptance"]["staged"]["run_id"].clone();
+        assert!(
+            bind_platform_admission(&bytes(&repeated), operator_inventory, &product_bytes).is_ok()
+        );
         repeated["acceptance"]["published"] = repeated["acceptance"]["staged"].clone();
         assert!(
             bind_platform_admission(&bytes(&repeated), operator_inventory, &product_bytes).is_err()
