@@ -6,11 +6,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
 from stage_operator_product_inputs import RECEIPT, stage_inputs
 from verify_installer_provenance import PRODUCER_REPOSITORIES, REPOSITORY
+from verify_platform_operator import INVENTORY, OPERATOR, expected_inventory
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,6 +20,17 @@ MANIFEST = ROOT / "rust/crates/deployment-catalog/Cargo.toml"
 
 
 def qualify(args: argparse.Namespace) -> str:
+    release = args.release_dir is not None
+    if release:
+        if args.test_product_repo is not None:
+            raise ValueError("release preparation and product-fixture tests require separate invocations")
+        if os.name != "posix" or os.uname().sysname != "Linux" or os.uname().machine != "x86_64":
+            raise ValueError("operator release preparation requires Linux amd64")
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        if revision != args.platform_source_sha:
+            raise ValueError("operator checkout differs from the selected platform revision")
+        if subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT):
+            raise ValueError("operator release checkout must be clean")
     with tempfile.TemporaryDirectory(prefix="platform-operator-") as scratch:
         inputs = Path(scratch) / "inputs"
         stage_inputs(
@@ -37,14 +50,33 @@ def qualify(args: argparse.Namespace) -> str:
         target = args.target_dir.resolve()
         cargo = ["cargo", "+1.95.0"]
         build_options = ["--locked", "--manifest-path", str(MANIFEST), "--target-dir", str(target)]
+        if release:
+            env.update(MARTY_DEPLOY_SOURCE_SHA=revision, MARTY_DEPLOY_RELEASE_TAG=args.platform_tag)
+            build_options.append("--release")
         subprocess.run([*cargo, "build", *build_options, "--bin", "marty-deploy"], cwd=ROOT, env=env, check=True)
-        executable = target / "debug" / ("marty-deploy.exe" if os.name == "nt" else "marty-deploy")
+        profile = "release" if release else "debug"
+        executable = target / profile / ("marty-deploy.exe" if os.name == "nt" else "marty-deploy")
         expected = json.loads((ROOT / "contracts/deployment-catalog-cli-help.json").read_bytes())
         for command in ("root", "kubernetes-application-token-contract"):
             arguments = [] if command == "root" else [command]
             output = subprocess.check_output([str(executable), *arguments, "--help"], cwd=scratch)
             if output.decode("utf-8") != expected[command]:
                 raise ValueError(f"native operator help differs for {command}")
+        if release:
+            identity = subprocess.check_output([str(executable), "--build-identity"], cwd=scratch, text=True)
+            if identity != f"{revision}:{args.platform_tag}\n":
+                raise ValueError("operator binary build identity differs")
+            output = args.release_dir.parent.resolve(strict=True) / args.release_dir.name
+            output.mkdir(mode=0o700)
+            shutil.copyfile(executable, output / OPERATOR)
+            shutil.copyfile(inputs / RECEIPT, output / RECEIPT)
+            inventory = expected_inventory(
+                output / OPERATOR, source_sha=revision, tag=args.platform_tag,
+                run_id=args.platform_run_id, run_attempt=args.platform_run_attempt,
+                product_inputs_sha256=receipt_digest,
+            )
+            with (output / INVENTORY).open("x", encoding="utf-8", newline="\n") as stream:
+                stream.write(json.dumps(inventory, sort_keys=True) + "\n")
         if args.test_product_repo is not None:
             product = args.test_product_repo.resolve(strict=True)
             if not (product / "deploy-config/catalog/services.json").is_file():
@@ -61,12 +93,21 @@ def main() -> None:
     for flag in ("directory", "target-dir", "gh", "cosign"):
         parser.add_argument(f"--{flag}", type=Path, required=True)
     parser.add_argument("--test-product-repo", type=Path, help="compile tests and run the frozen CLI suite")
+    parser.add_argument("--release-dir", type=Path, help="prepare a new directory of unsigned release subjects")
+    for flag in ("platform-source-sha", "platform-tag"):
+        parser.add_argument(f"--{flag}")
+    for flag in ("platform-run-id", "platform-run-attempt"):
+        parser.add_argument(f"--{flag}", type=int)
     for flag in ("source-sha", "tag"):
         parser.add_argument(f"--{flag}", required=True)
     for flag in ("run-id", "run-attempt"):
         parser.add_argument(f"--{flag}", type=int, required=True)
     parser.add_argument("--producer-repository", choices=PRODUCER_REPOSITORIES, default=REPOSITORY)
     args = parser.parse_args()
+    release = (args.release_dir, args.platform_source_sha, args.platform_tag,
+               args.platform_run_id, args.platform_run_attempt)
+    if any(value is not None for value in release) and any(value is None for value in release):
+        parser.error("release preparation requires the output directory, platform source, tag, run, and attempt")
     try:
         receipt = qualify(args)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:

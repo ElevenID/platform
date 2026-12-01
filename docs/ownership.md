@@ -184,8 +184,14 @@ private SSI fork and the ECDSA implementation.
 The initial source combines application PR heads `c2da8cce` (shared crates),
 `9620dff2` (packager), and `a416b4dc` (verified build inputs). Application
 installer and service acceptance runs continue on their existing source and
-deployment fixtures. The native operator import does not establish a new
-release signer or qualify fresh install, upgrade, rollback, or recovery.
+deployment fixtures.
+
+The platform operator candidate workflow authenticates an exact immutable
+application release and checks its product receipt against the independently
+selected digest. It builds the Linux amd64 operator with the platform commit
+and tag embedded, then signs and verifies the binary and its inventory. The
+workflow keeps these subjects in the workflow run for release qualification.
+Fresh install, upgrade, rollback, and recovery remain release gates.
 
 ## Shared identity crates
 
