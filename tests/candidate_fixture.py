@@ -10,11 +10,11 @@ import tarfile
 from pathlib import Path
 
 
-def write_candidate(root: Path, product: str) -> tuple[Path, Path, Path]:
+def write_candidate(root: Path, product: str, *, runtime_count: int = 36) -> tuple[Path, Path, Path]:
     roles = ("keycloak", "migrations", "openbao-didcomm", "services") if product == "marty-server" else ("ui",)
     version = "0.1.0"
     tag = ("server-v" if product == "marty-server" else "console-v") + version
-    runtime = ({f"fixture-{index}.txt": b"synthetic runtime fixture\n" for index in range(36)}
+    runtime = ({f"fixture-{index}.txt": b"synthetic runtime fixture\n" for index in range(runtime_count)}
                if product == "marty-server" else {})
     plan = {
         "schema": "marty.product-build-plan/v1", "repository": "ElevenID/marty-ui",

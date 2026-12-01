@@ -37,6 +37,12 @@ def test_changed_checksum_or_source_blocks_verification(tmp_path):
         VERIFIER["verify"](archive, checksum, "marty-console", "123", "2", "a" * 40)
 
 
+def test_server_candidate_accepts_the_current_login_layout(tmp_path):
+    archive, checksum, _ = write_candidate(tmp_path, "marty-server", runtime_count=38)
+    result = VERIFIER["verify"](archive, checksum, "marty-server", "123", "2", "a" * 40)
+    assert result["runtime_file_count"] == 38
+
+
 def test_path_traversal_is_rejected_before_extraction(tmp_path):
     archive = tmp_path / "product-package.tar.gz"
     with tarfile.open(archive, "w:gz") as bundle:

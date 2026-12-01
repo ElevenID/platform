@@ -1,6 +1,7 @@
 """Exercise the extracted renderer with portable v1 package data."""
 
 import copy
+import hashlib
 import json
 import runpy
 import subprocess
@@ -117,3 +118,50 @@ def test_console_cli_is_independent_and_requires_an_origin(tmp_path):
         "ports": ["127.0.0.1:3002:80"],
         "restart": "unless-stopped",
     }}
+
+
+def prepare_runtime(root, selected, layout):
+    entries = []
+    for relative in sorted(layout):
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = relative.encode()
+        path.write_bytes(data)
+        digest = "sha256:" + hashlib.sha256(data).hexdigest()
+        entries.append({"path": relative, "sha256": digest, "source_sha256": digest})
+    plan = {
+        "schema": "marty.product-build-plan/v1",
+        "repository": selected["source"]["repository"],
+        "source_sha": selected["source"]["commit"],
+        **{field: selected[field] for field in ("product", "version", "tag", "api")},
+        "runtime_files": entries,
+    }
+    selected["build_plan_sha256"] = "sha256:" + hashlib.sha256(
+        json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    return plan
+
+
+@pytest.mark.parametrize("layout,count", tuple(zip(RENDERER["SERVER_RUNTIME_LAYOUTS"], (27, 36, 38))))
+def test_server_rebinds_each_versioned_runtime_layout(tmp_path, server_inputs, layout, count):
+    base, selected = server_inputs
+    plan = prepare_runtime(tmp_path, selected, layout)
+    assert len(plan["runtime_files"]) == count
+    model = RENDERER["server_composition"](base, selected, tmp_path, build_plan=plan)
+    source = model["services"]["edge"]["volumes"][0]["source"]
+    assert Path(source).is_relative_to(tmp_path)
+
+
+def test_server_refuses_changed_runtime_or_plan(tmp_path, server_inputs):
+    base, selected = server_inputs
+    plan = prepare_runtime(tmp_path, selected, RENDERER["LEGACY_RUNTIME_FILES"])
+    changed = {**plan, "version": "2.3.5"}
+    with pytest.raises(ValueError, match="differs from the selected package"):
+        RENDERER["server_composition"](base, selected, tmp_path, build_plan=changed)
+    runtime_file = tmp_path / plan["runtime_files"][0]["path"]
+    runtime_file.write_bytes(b"changed after staging")
+    with pytest.raises(ValueError, match="runtime digest differs"):
+        RENDERER["server_composition"](base, selected, tmp_path, build_plan=plan)
+    (tmp_path / "extra.txt").write_bytes(b"unexpected mount content")
+    with pytest.raises(ValueError, match="runtime files differ"):
+        RENDERER["server_composition"](base, selected, tmp_path, build_plan=plan)

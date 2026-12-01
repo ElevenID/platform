@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 PACKAGE = runpy.run_path(str(Path(__file__).with_name("product_package_identity.py")))
+EVIDENCE = runpy.run_path(str(Path(__file__).with_name("product_evidence_intake.py")))
 PINNED_IMAGE = PACKAGE["PINNED_IMAGE"]
 package_images = PACKAGE["package_images"]
 require = PACKAGE["require"]
@@ -86,6 +87,16 @@ SERVER_RUNTIME_FILES = (
     "config/keycloak/themes/11id/login/template.ftl",
     "config/keycloak/themes/11id/login/theme.properties",
 )
+LOGIN_LAYOUT_FILES = {
+    "config/keycloak/themes/11id/login/auth-layout.ftl",
+    "config/keycloak/themes/11id/login/resources/css/auth-layout.css",
+}
+ACCOUNT_THEME_PREFIX = "config/keycloak/themes/11id/account/"
+ACCOUNT_THEME_RUNTIME_FILES = frozenset(SERVER_RUNTIME_FILES) - LOGIN_LAYOUT_FILES
+LEGACY_RUNTIME_FILES = frozenset(
+    path for path in ACCOUNT_THEME_RUNTIME_FILES if not path.startswith(ACCOUNT_THEME_PREFIX)
+) | {"config/keycloak/themes/11id/login/error.ftl"}
+SERVER_RUNTIME_LAYOUTS = (LEGACY_RUNTIME_FILES, ACCOUNT_THEME_RUNTIME_FILES, frozenset(SERVER_RUNTIME_FILES))
 SERVER_RUNTIME_MOUNTS = {
     "edge": {
         "/etc/nginx/conf.d/default.conf.template": "docker/nginx-selfhost.prod.conf.template",
@@ -119,6 +130,40 @@ def source_file(root: Path, relative: str) -> Path:
     path = (root / relative).resolve()
     require(path.is_relative_to(root.resolve()) and path.is_file(), "source path escapes or is missing")
     return path
+
+
+def verify_runtime_files(root: Path, package: dict, build_plan: dict) -> None:
+    canonical = json.dumps(build_plan, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    require(package.get("build_plan_sha256") == "sha256:" + hashlib.sha256(canonical).hexdigest(),
+            "runtime build plan differs from the selected package")
+    require(
+        build_plan.get("schema") == "marty.product-build-plan/v1"
+        and all(build_plan.get(field) == package[field] for field in ("product", "version", "tag", "api"))
+        and build_plan.get("source_sha") == package["source"]["commit"]
+        and build_plan.get("repository") == package["source"]["repository"],
+        "runtime build plan identity differs from the selected package",
+    )
+    entries = build_plan.get("runtime_files")
+    require(isinstance(entries, list), "runtime build plan has no file inventory")
+    hashes = {}
+    for entry in entries:
+        require(isinstance(entry, dict) and set(entry) == {"path", "sha256", "source_sha256"}
+                and isinstance(entry["path"], str) and entry["path"] not in hashes,
+                "invalid or duplicate runtime file in build plan")
+        hashes[entry["path"]] = entry["sha256"]
+    require(hashes.keys() in SERVER_RUNTIME_LAYOUTS, "unsupported server runtime layout")
+
+    require(root.is_dir() and not root.is_symlink(), "invalid packaged runtime directory")
+    actual = set()
+    for path in root.rglob("*"):
+        require(not path.is_symlink(), "packaged runtime contains a link")
+        if not path.is_dir():
+            require(path.is_file(), "packaged runtime contains an unsupported entry")
+            actual.add(path.relative_to(root).as_posix())
+    require(actual == hashes.keys(), "packaged runtime files differ from the build plan")
+    for relative, digest in hashes.items():
+        require(EVIDENCE["file_digest"](root / relative) == digest,
+                f"packaged runtime digest differs for {relative}")
 
 
 def metadata(package: dict) -> dict:
@@ -155,13 +200,16 @@ def reject_retired_provider_worker(services: dict) -> None:
         )
 
 
-def server_composition(base: dict, package: dict, runtime_dir: Path | None = None) -> dict:
+def server_composition(
+    base: dict, package: dict, runtime_dir: Path | None = None, *, build_plan: dict | None = None
+) -> dict:
     images = package_images(package)
     require(
         package["product"] == "marty-server",
         "server composition requires the server package",
     )
     require("include" not in base, "base must resolve source includes")
+    require(build_plan is None or runtime_dir is not None, "a build plan requires a packaged runtime directory")
     result = deepcopy(base)
     services = result.get("services", {})
     reject_retired_provider_worker(services)
@@ -244,8 +292,11 @@ def server_composition(base: dict, package: dict, runtime_dir: Path | None = Non
                     "backend retains frontend source assets",
                 )
     if runtime_dir is not None:
-        for relative in SERVER_RUNTIME_FILES:
-            source_file(runtime_dir, relative)
+        if build_plan is None:
+            for relative in SERVER_RUNTIME_FILES:
+                source_file(runtime_dir, relative)
+        else:
+            verify_runtime_files(runtime_dir, package, build_plan)
         for name, service in services.items():
             targets = SERVER_RUNTIME_MOUNTS.get(name, {})
             for mount in service.get("volumes", []):
@@ -310,20 +361,28 @@ def main() -> None:
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--base", type=Path)
     parser.add_argument("--runtime-dir", type=Path)
+    parser.add_argument("--build-plan", type=Path, help="Bind the packaged server runtime to its verified v1 build plan")
     parser.add_argument("--server-origin")
     parser.add_argument("--console-port", type=int, default=3002)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    package = json.loads(args.package.read_bytes())
+    package = (
+        EVIDENCE["read_json"](args.package) if args.build_plan is not None
+        else json.loads(args.package.read_bytes())
+    )
     if package.get("product") == "marty-server":
         require(
             args.base is not None and args.server_origin is None,
             "server composition needs only a normalized base model",
         )
-        result = server_composition(json.loads(args.base.read_bytes()), package, args.runtime_dir)
+        result = server_composition(
+            json.loads(args.base.read_bytes()), package, args.runtime_dir,
+            build_plan=EVIDENCE["read_json"](args.build_plan) if args.build_plan is not None else None,
+        )
     else:
         require(
-            args.base is None and args.runtime_dir is None and args.server_origin is not None,
+            args.base is None and args.runtime_dir is None and args.build_plan is None
+            and args.server_origin is not None,
             "console composition needs only a public server origin",
         )
         result = console_composition(package, args.server_origin, args.console_port)
