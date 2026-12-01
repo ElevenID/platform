@@ -75,7 +75,7 @@ operator commands.
 
 | Input | Destination and acceptance |
 | --- | --- |
-| ACME client crate | Platform owns the only direct caller, the deployment catalog. Move the client with its remote account tests and retain its OpenBao HTTP dependency through a pinned shared contract. |
+| ACME client crate | Platform owns the only direct caller, the deployment catalog. Move the client with its remote account tests and retain its OpenBao HTTP dependency through a pinned shared contract. Cargo uses the locally vendored instant-acme 0.8.5 fork. Preserve its license and checked-in patches for external signing, prepared account registration, and durable response metadata. |
 | Managed key reference and selfhost identity | Shared with signing-keys and the Passport keyless edge respectively. Keep the service-facing crate identities and qualify a pinned dependency for the operator. |
 | OpenBao HTTP, signing grant, and Passport auth | Shared libraries with live service callers. Preserve the existing service APIs and provenance when making them available to the platform workspace. |
 | Selfhost bundle crate | Used for the operator tests, the selfhost acceptance harness, and nightly packaging. Qualify the packager and operator against the same versioned bundle contract. |
