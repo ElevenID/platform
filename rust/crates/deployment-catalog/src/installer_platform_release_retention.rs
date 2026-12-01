@@ -503,5 +503,15 @@ mod tests {
             "legacy journal has no platform release binding"
         ))
         .is_err());
+        let journal_file = installation.join("installation.json");
+        let mut record: serde_json::Value =
+            serde_json::from_slice(&fs::read(&journal_file).unwrap()).unwrap();
+        assert_eq!(record["schema"], "elevenid.installer-state/v2");
+        record
+            .as_object_mut()
+            .unwrap()
+            .remove("platform_selection_sha256");
+        fs::write(journal_file, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(LockedInspection::open(&installation).is_err());
     }
 }

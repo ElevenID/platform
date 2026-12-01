@@ -27,6 +27,7 @@ pub type Result<T> = std::result::Result<T, String>;
 const LIMIT: u64 = 65536;
 const JOURNAL: &str = "installation.json";
 const SCHEMA: &str = "elevenid.installer-state/v1";
+const PLATFORM_SCHEMA: &str = "elevenid.installer-state/v2";
 pub const PASSWORD_POLICY: &str =
     "length(8) and upperCase(1) and lowerCase(1) and digits(1) and specialChars(1)";
 pub const SCALAR_SECRETS: [&str; 17] = [
@@ -292,6 +293,14 @@ pub struct Journal {
     feature_profile_sha256: Option<String>,
 }
 impl Journal {
+    fn schema_for(platform_selection_sha256: &Option<String>) -> &'static str {
+        if platform_selection_sha256.is_some() {
+            PLATFORM_SCHEMA
+        } else {
+            SCHEMA
+        }
+    }
+
     pub fn installation_id(&self) -> uuid::Uuid {
         self.installation_id
     }
@@ -455,7 +464,7 @@ impl Journal {
             Phase::Provisioned => 3,
             Phase::Ready => 4,
         };
-        if self.schema != SCHEMA
+        if self.schema != Self::schema_for(&self.platform_selection_sha256)
             || self.installation_id.get_version_num() != 4
             || self.installation_id.get_variant() != uuid::Variant::RFC4122
             || self.revision != revision
@@ -2671,7 +2680,7 @@ impl InstallerState {
             None
         };
         let journal = Journal {
-            schema: SCHEMA.into(),
+            schema: Journal::schema_for(&platform_selection_sha256).into(),
             installation_id,
             identity,
             phase: Phase::Initialized,
