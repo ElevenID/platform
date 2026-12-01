@@ -94,3 +94,22 @@ Cargo workspace. Replace these consumers with independently built exact
 artifacts in batches. Keep verification of previous producers and use the
 original release evidence to exercise installation and recovery across the
 transition.
+
+
+## ACME client extraction
+
+The platform Rust workspace builds the ACME client with a pinned source
+snapshot of the shared OpenBao HTTP transport. Both crates and the patched
+instant-acme dependency are imported byte-for-byte from the source checkpoint
+above. The original Apache license and upstream patch record accompany
+instant-acme. The workspace lock selects the subset required by these crates
+from the original application lock.
+
+The platform workspace owns ACME client development after the operator's
+caller is migrated. The OpenBao transport has service consumers in the
+application repository and needs a shared versioned dependency before
+independent changes can be adopted by both repositories. Keep the existing
+operator and service consumer paths until their replacements qualify. The
+platform CI tests the extracted crates and remote-account fixtures from its
+own checkout. Live issuer and installer qualification use their existing
+acceptance procedures.
