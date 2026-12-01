@@ -11,8 +11,13 @@ import argparse
 import hashlib
 import json
 import re
+import runpy
 import tarfile
 from pathlib import Path, PurePosixPath
+
+IDENTITY = runpy.run_path(str(Path(__file__).with_name("product_package_identity.py")))
+LEGACY_PRODUCT_REPOSITORY = IDENTITY["LEGACY_PRODUCT_REPOSITORY"]
+PRODUCT_REPOSITORIES = IDENTITY["PRODUCT_REPOSITORIES"]
 
 SHA = re.compile(r"[0-9a-f]{64}\Z")
 RUN = re.compile(r"[1-9][0-9]*\Z")
@@ -55,7 +60,9 @@ def read_json(data: bytes) -> dict:
 
 
 def verify(archive: Path, checksum: Path, product: str, run_id: str,
-           attempt: str, source_sha: str) -> dict:
+           attempt: str, source_sha: str, *,
+           producer_repository: str = LEGACY_PRODUCT_REPOSITORY) -> dict:
+    require(producer_repository in PRODUCT_REPOSITORIES, "unknown product producer repository")
     require(product in ROLES, "unknown product")
     require(RUN.fullmatch(run_id) is not None, "invalid producer run ID")
     require(RUN.fullmatch(attempt) is not None, "invalid producer attempt")
@@ -136,7 +143,7 @@ def verify(archive: Path, checksum: Path, product: str, run_id: str,
             and package.get("support_state") == "experimental"
             and package.get("qualification") == "unqualified",
             "candidate package identity or qualification changed")
-    require(package.get("source") == {"repository": "ElevenID/marty-ui",
+    require(package.get("source") == {"repository": producer_repository,
                                       "commit": source_sha}
             and package.get("producer") == {
                 "workflow": ".github/workflows/product-packages.yml",
@@ -145,7 +152,7 @@ def verify(archive: Path, checksum: Path, product: str, run_id: str,
     require(package.get("api") == {"http": "v1", "mip": "0.5.0"}
             and package.get("platforms") == ["linux/amd64"],
             "candidate API or platform changed")
-    require(plan.get("repository") == "ElevenID/marty-ui"
+    require(plan.get("repository") == producer_repository
             and plan.get("source_sha") == source_sha
             and plan.get("product") == product
             and plan.get("version") == package["version"]
@@ -211,13 +218,16 @@ def main() -> None:
     parser.add_argument("--archive", type=Path, required=True)
     parser.add_argument("--checksum", type=Path, required=True)
     parser.add_argument("--product", choices=ROLES, required=True)
+    parser.add_argument("--producer-repository", choices=PRODUCT_REPOSITORIES,
+                        default=LEGACY_PRODUCT_REPOSITORY)
     parser.add_argument("--producer-run-id", required=True)
     parser.add_argument("--producer-run-attempt", required=True)
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     result = verify(args.archive, args.checksum, args.product,
-                    args.producer_run_id, args.producer_run_attempt, args.source_sha)
+                    args.producer_run_id, args.producer_run_attempt, args.source_sha,
+                    producer_repository=args.producer_repository)
     with args.output.open("x", encoding="utf-8", newline="\n") as stream:
         json.dump(result, stream, sort_keys=True, indent=2)
         stream.write("\n")
