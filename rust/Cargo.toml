@@ -8,7 +8,7 @@ members = [
     "crates/selfhost-identity",
     "crates/signing-grant-config",
 ]
-exclude = ["vendor/instant-acme"]
+exclude = ["crates/deployment-catalog", "vendor/instant-acme"]
 resolver = "2"
 
 [workspace.package]

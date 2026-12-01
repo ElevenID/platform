@@ -1,0 +1,114 @@
+[package]
+name = "marty-deployment-catalog"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+default = []
+# Only the opted-in fresh installer harness can create this unsigned scope.
+installer-development = []
+
+[dependencies]
+async-trait.workspace = true
+marty-acme-client.workspace = true
+marty-managed-key-reference.workspace = true
+marty-selfhost-identity.workspace = true
+marty-signing-grant-config.workspace = true
+mmf-aws-kms.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+regex.workspace = true
+percent-encoding.workspace = true
+serde.workspace = true
+sha2.workspace = true
+zip.workspace = true
+flate2.workspace = true
+spki = { workspace = true, features = ["pem"] }
+x509-cert.workspace = true
+marty-crypto.workspace = true
+marty-openbao-http.workspace = true
+marty-passport-tenant-config.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+chrono.workspace = true
+base64.workspace = true
+tempfile.workspace = true
+uuid.workspace = true
+url.workspace = true
+icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
+rustls.workspace = true
+rustls-webpki.workspace = true
+webpki-roots.workspace = true
+rcgen.workspace = true
+
+[[bin]]
+name = "marty-deploy"
+path = "src/main.rs"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[build-dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+bytes.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+ring = "0.17"
+tokio-rustls.workspace = true
+marty-selfhost-bundle.workspace = true
+
+[workspace]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+license = "AGPL-3.0-only"
+repository = "https://github.com/ElevenID/platform"
+rust-version = "1.95"
+
+[workspace.dependencies]
+async-trait = "0.1"
+base64 = "0.22"
+bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+flate2 = "1.1.9"
+http = "1"
+http-body-util = "0.1"
+marty-acme-client = { path = "../acme-client" }
+marty-crypto = { version = "=0.2.2", git = "https://github.com/ElevenID/marty-core", rev = "73256b72345b439a367de3f084ee00c1bef8c837", default-features = false, features = ["kms-only", "ecdsa-verification", "jwk", "x509-parsing"] }
+marty-managed-key-reference = { path = "../managed-key-reference" }
+marty-openbao-http = { path = "../openbao-http" }
+marty-passport-tenant-config = { path = "../passport-tenant-config" }
+marty-selfhost-bundle = { path = "../selfhost-bundle" }
+marty-selfhost-identity = { path = "../selfhost-identity" }
+marty-signing-grant-config = { path = "../signing-grant-config" }
+mmf-aws-kms = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "67e6121f233d3edbb07a35b9b3be2ae7e1462821", features = ["sdk"] }
+percent-encoding = "2"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs", "tls12"] }
+rustls-webpki = { version = "0.103.16", default-features = false, features = ["std", "aws-lc-rs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+spki = "0.7.3"
+tempfile = "3"
+tokio = { version = "1.53.3", features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-rustls = "0.26"
+url = "2"
+uuid = { version = "1", features = ["serde", "v4", "v5"] }
+webpki-roots = "1.0.10"
+x509-cert = { version = "0.2.5", features = ["builder", "pem"] }
+zip = { version = "=9.0.5", default-features = false, features = ["deflate-flate2"] }
+
+[patch.crates-io]
+elliptic-curve = { git = "https://github.com/ElevenID/marty-core", rev = "73256b72345b439a367de3f084ee00c1bef8c837" }
+ecdsa = { git = "https://github.com/ElevenID/ssi-elevenid", rev = "b1782727dff91f659622ebf1c45f582b72ff3840" }

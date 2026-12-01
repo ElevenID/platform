@@ -4,3 +4,4 @@ __pycache__/
 *.py[cod]
 artifacts/
 rust/target/
+rust/crates/deployment-catalog/target/

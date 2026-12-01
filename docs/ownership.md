@@ -160,7 +160,26 @@ nginx template and OpenBao initializer. All seven matched the exact embedded
 source bytes. The CLI help and the Signing Keys Dockerfile are absent from
 that archive. The CLI help stays with the operator. The development image
 contract still needs a separately authenticated Signing Keys recipe digest.
-The operator build has yet to consume the staged input directory.
+The native operator build verifies the staged receipt digest and each input's
+size and digest before embedding the inputs. The platform copy requires this
+input directory for every build. Its unsigned development mode also requires
+the separately pinned Signing Keys recipe digest.
+
+## Native operator source
+
+`rust/crates/deployment-catalog` has a separate Cargo manifest and lockfile
+because its binary requires authenticated product inputs at compile time.
+The workspace-level tests can still build the other platform crates without
+obtaining a product release. The required Linux Rust job authenticates the
+immutable v1.1.292 installer, builds the operator using only the seven staged
+inputs, and compares its CLI help to the frozen contract before checking out
+application fixtures for packager tests.
+
+The initial source combines application PR heads `c2da8cce` (shared crates),
+`9620dff2` (packager), and `a416b4dc` (verified build inputs). Application
+installer and service acceptance runs continue on their existing source and
+deployment fixtures. The native operator import does not establish a new
+release signer or qualify fresh install, upgrade, rollback, or recovery.
 
 ## Shared identity crates
 
