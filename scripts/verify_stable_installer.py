@@ -1,0 +1,111 @@
+"""Authenticate the original stable installer files staged in a private directory."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+
+from verify_installer_provenance import REPOSITORY, local_file, verify_subject
+from verify_product_candidate import read_json, require
+
+WORKFLOW = ".github/workflows/cd.yml"
+INVENTORY = "installer-inventory.json"
+ARTIFACT_LIMITS = {
+    "install.sh": 64 * 1024,
+    "marty-deploy-linux-amd64": 512 * 1024 * 1024,
+    "prepared-selfhost-bundle.zip": 256 * 1024 * 1024,
+    "prepared-selfhost-images.json": 64 * 1024,
+}
+SIDECAR_LIMIT = 1024 * 1024
+INVENTORY_FIELDS = {
+    "schema", "repository", "source_sha", "release_tag", "platform",
+    "build_run_id", "build_run_attempt", "artifacts", "images",
+}
+DIGEST = re.compile(r"[0-9a-f]{64}")
+ROLE = re.compile(r"[a-z0-9][a-z0-9_-]*")
+IMAGE = re.compile(r"[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}")
+
+
+def verify_release(directory: Path, *, source_sha: str, tag: str, run_id: int,
+                   run_attempt: int, gh: Path, cosign: Path) -> dict:
+    """Return verified inventory data for the exact selected stable release.
+
+    The caller authenticates the verifier binaries and excludes concurrent
+    writers from the private stage until verification and consumption finish.
+    """
+    require(re.fullmatch(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", tag)
+            is not None, "an exact stable release tag is required")
+    for value in (run_id, run_attempt):
+        require(type(value) is int and 0 < value < 2**53, "invalid producer integer")
+    local_file(directory / INVENTORY, private=True, maximum=64 * 1024)
+    inventory = read_json((directory / INVENTORY).read_bytes())
+    expected = {
+        "schema": "elevenid.installer-inventory/v1", "repository": REPOSITORY,
+        "source_sha": source_sha, "release_tag": tag, "platform": "linux/amd64",
+        "build_run_id": run_id, "build_run_attempt": run_attempt,
+    }
+    require(set(inventory) == INVENTORY_FIELDS
+            and all(inventory[key] == value and type(inventory[key]) is type(value)
+                    for key, value in expected.items()), "installer inventory identity differs")
+    entries = inventory["artifacts"]
+    require(isinstance(entries, list) and len(entries) == len(ARTIFACT_LIMITS),
+            "installer artifact count differs")
+    seen = set()
+    for entry in entries:
+        require(isinstance(entry, dict) and set(entry) == {"name", "sha256", "size"},
+                "invalid installer artifact")
+        name, size, digest = entry["name"], entry["size"], entry["sha256"]
+        require(isinstance(name, str) and name in ARTIFACT_LIMITS and name not in seen,
+                "installer artifact allowlist differs")
+        seen.add(name)
+        require(type(size) is int and 0 < size <= ARTIFACT_LIMITS[name]
+                and isinstance(digest, str) and DIGEST.fullmatch(digest) is not None,
+                "invalid installer artifact size or digest")
+        asset = directory / name
+        local_file(asset, private=True, maximum=ARTIFACT_LIMITS[name])
+        require(asset.stat().st_size == size, "installer artifact size differs")
+        with asset.open("rb") as stream:
+            require(hashlib.file_digest(stream, "sha256").hexdigest() == digest,
+                    "installer artifact digest differs")
+    image_lock = read_json((directory / "prepared-selfhost-images.json").read_bytes())
+    require(set(image_lock) == {"schema", "release", "services", "openbao_didcomm_image"}
+            and image_lock["schema"] == "marty.selfhost-image-lock/v1"
+            and image_lock["release"] == "marty-ui@" + tag[1:], "installer image lock identity differs")
+    services = image_lock["services"]
+    require(isinstance(services, dict) and bool(services) and "openbao_didcomm_image" not in services,
+            "installer image services differ")
+    images = {**services, "openbao_didcomm_image": image_lock["openbao_didcomm_image"]}
+    require(inventory["images"] == images and all(ROLE.fullmatch(name) and isinstance(image, str)
+            and IMAGE.fullmatch(image) for name, image in images.items()), "installer image inventory differs")
+    for name in (INVENTORY, *ARTIFACT_LIMITS):
+        proof, signature = (directory / (name + suffix)
+                            for suffix in (".provenance.jsonl", ".sigstore.json"))
+        local_file(proof, private=True, maximum=SIDECAR_LIMIT)
+        local_file(signature, private=True, maximum=SIDECAR_LIMIT)
+        verify_subject(directory / name, proof, gh=gh, cosign=cosign, signature_bundle=signature,
+                       workflow=WORKFLOW, source_sha=source_sha, run_id=run_id, run_attempt=run_attempt)
+    return inventory
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--directory", type=Path, required=True)
+    for argument in ("source-sha", "tag"):
+        parser.add_argument("--" + argument, required=True)
+    for argument in ("run-id", "run-attempt"):
+        parser.add_argument("--" + argument, type=int, required=True)
+    for argument in ("gh", "cosign"):
+        parser.add_argument("--" + argument, type=Path, required=True,
+                            help="absolute path to the independently authenticated verifier")
+    args = parser.parse_args()
+    try:
+        inventory = verify_release(**vars(args))
+    except (OSError, ValueError, TypeError) as error:
+        parser.exit(1, f"Stable installer verification failed: {error}\n")
+    print(json.dumps(inventory, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
