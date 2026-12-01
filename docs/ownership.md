@@ -65,3 +65,32 @@ before replacing those includes. The source deployment worker retains the
 current build and release paths.
 
 [Operator dependencies](https://github.com/ElevenID/marty-ui/blob/c31f35aa3cef6c3665d3bc22576520fa8aeca6d3/rust/crates/deployment-catalog/Cargo.toml)
+
+## Native operator build and artifact ownership
+
+The inventory below is pinned to [marty-ui c31f35aa](https://github.com/ElevenID/marty-ui/tree/c31f35aa3cef6c3665d3bc22576520fa8aeca6d3).
+It covers literal external Rust includes and direct local Cargo dependencies.
+Runtime inputs still need to be checked against the bundle manifest and actual
+operator commands.
+
+| Input | Destination and acceptance |
+| --- | --- |
+| ACME client crate | Platform owns the only direct caller, the deployment catalog. Move the client with its remote account tests and retain its OpenBao HTTP dependency through a pinned shared contract. |
+| Managed key reference and selfhost identity | Shared with signing-keys and the Passport keyless edge respectively. Keep the service-facing crate identities and qualify a pinned dependency for the operator. |
+| OpenBao HTTP, signing grant, and Passport auth | Shared libraries with live service callers. Preserve the existing service APIs and provenance when making them available to the platform workspace. |
+| Selfhost bundle crate | Used for the operator tests, the selfhost acceptance harness, and nightly packaging. Qualify the packager and operator against the same versioned bundle contract. |
+| Kubernetes application token and secret catalogs | Product-owned catalog data. Supply approved versioned bytes to the platform build and validate the resulting Kubernetes plans. |
+| nginx template and OpenBao initializer | nginx ingress configuration is platform orchestration. OpenBao initialization also creates application authority. Audit its product contract and lifecycle tests before transferring the initializer. |
+| Production Compose, environment example, installer Compose overlays and OpenBao HCL | Included by tests for settings, ingress, and the development model. Migrate orchestration fixtures alongside their tests. The production Compose and environment example require a product-specific contract. |
+| Signing-keys service Dockerfile | The development signing image descriptor carries its SHA-256, and the operator compares it with the digest of the embedded Dockerfile. Supply the expected digest through an authenticated product build input. Test rejection of a descriptor with the wrong digest and preserve the development-only identity. |
+| Certificate fixtures | Move public test fixtures with their test consumers. Trace the shared CA fixture through the ingress provisioning module before treating it as test-only. |
+
+The [nightly release producer](https://github.com/ElevenID/marty-ui/blob/c31f35aa3cef6c3665d3bc22576520fa8aeca6d3/.github/workflows/nightly-release.yml)
+builds the packager and musl operator, tests Compose compatibility, checks the
+embedded source/tag identity and seals native artifacts for that exact workflow
+attempt. The application CI and CD workflows, local deployment wrapper and
+installer ownership qualification scripts also build directly from the current
+Cargo workspace. Replace these consumers with independently built exact
+artifacts in batches. Keep verification of previous producers and use the
+original release evidence to exercise installation and recovery across the
+transition.
