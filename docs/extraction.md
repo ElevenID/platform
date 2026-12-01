@@ -109,3 +109,28 @@ Each inventory entry matched the retained subject's bytes.
 This verifies retained release bytes and historical trust from the platform
 checkout. Host install, image execution, promotion, upgrade and recovery
 remain part of the deployment qualification.
+
+## Stable bundle reproduction
+
+On December 1, 2026, the extracted packager at
+[`59fc7be`](https://github.com/ElevenID/platform/tree/59fc7be14161c7a2b25e09a4a0dc7c41a85efb15)
+rebuilt the immutable [v1.1.292 self-host bundle](https://github.com/ElevenID/marty-ui/releases/tag/v1.1.292).
+It used the original product tree at `ab8c96626100418f8a88a883380e807a575fbe16`,
+the previously authenticated image lock, Rust 1.95.0 and the source-pinned
+Compose 5.4.0 renderer. Cargo built the packager offline with the platform
+lockfile on Ubuntu-24.04 WSL. Compose rendered configuration without starting
+containers.
+
+The rebuilt ZIP matched the retained digest
+`2aee0c8ed81cd167098236deea1220f8c2ed29de6f883f0d89bc1407f0f33ee9`.
+All 277 entries matched in path, mode and content. The initial Windows archive
+applied CRLF conversion to 215 inputs and consequently changed the generated
+bundle inventory. The passing run archived the same Git tree with
+`core.autocrlf=false`, preserving the producer's source bytes.
+
+The original signed bundle and image lock retain the exact result. The run
+retired its task-owned Linux compiler target, extracted inputs and generated
+archive, along with the Windows staging copies. Windows C: reported
+29,145,858,048 free bytes after staging and 29,306,048,512 after closeout.
+Host installation, image execution, upgrade and rollback remain subject to
+runtime qualification.
