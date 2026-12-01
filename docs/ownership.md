@@ -44,3 +44,24 @@ pins main; it does not imply approval or incorporation of their branches.
 Before removal of any source copy, refresh these PRs and record whether each
 landed change belongs in platform, application, website or Canvas. Keep the
 original release workflows operational until replacement workflows qualify.
+
+## Disposable installer trial diagnostics
+
+Platform owns the standalone Linux resource sampler and its fixture suite.
+Both are byte-identical to the [source checkpoint](https://github.com/ElevenID/marty-ui/tree/c31f35aa3cef6c3665d3bc22576520fa8aeca6d3).
+The sampler uses the Python standard library and emits bounded JSON lines.
+The existing disposable qualification runbook still consumes the original path.
+Move that consumer only when its pinned trial procedure is requalified.
+
+The native operator needs a different extraction boundary. Its Cargo manifest
+references six sibling crates directly in production and selfhost-bundle for
+tests. The workspace also supplies pinned Core crypto and MMF KMS dependencies.
+The executable embeds application-owned data at compile time, including the
+signing-keys service Dockerfile, OpenBao initializer, Kubernetes application
+token catalog and nginx template. Building from the crate directory alone
+cannot reproduce the operator. The next operator slice must identify the
+versioned product inputs and check their bytes against the accepted build
+before replacing those includes. The source deployment worker retains the
+current build and release paths.
+
+[Operator dependencies](https://github.com/ElevenID/marty-ui/blob/c31f35aa3cef6c3665d3bc22576520fa8aeca6d3/rust/crates/deployment-catalog/Cargo.toml)
