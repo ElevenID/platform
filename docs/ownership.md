@@ -160,7 +160,144 @@ nginx template and OpenBao initializer. All seven matched the exact embedded
 source bytes. The CLI help and the Signing Keys Dockerfile are absent from
 that archive. The CLI help stays with the operator. The development image
 contract still needs a separately authenticated Signing Keys recipe digest.
-The operator build has yet to consume the staged input directory.
+The native operator build verifies the staged receipt digest and each input's
+size and digest before embedding the inputs. The platform copy requires this
+input directory for every build. Its unsigned development mode also requires
+the separately pinned Signing Keys recipe digest.
+
+## Native operator source
+
+`rust/crates/deployment-catalog` has a separate Cargo manifest and lockfile
+because its binary requires authenticated product inputs at compile time.
+The workspace-level tests can still build the other platform crates without
+obtaining a product release. The required Linux Rust job authenticates the
+immutable v1.1.292 installer, builds the operator using only the seven staged
+inputs, and compares its CLI help to the frozen contract before checking out
+application fixtures. The same job compiles the operator test targets against
+that pinned fixture checkout and runs the frozen CLI suite. Test fixture paths
+are scoped to test compilation and invocation.
+
+The operator uses only public-key conversion from Marty Core. The standalone
+lockfile requires public Marty Core and MMF Git sources. It excludes the
+private SSI fork and the ECDSA implementation.
+
+The initial source combines application PR heads `c2da8cce` (shared crates),
+`9620dff2` (packager), and `a416b4dc` (verified build inputs). Application
+installer and service acceptance runs continue on their existing source and
+deployment fixtures.
+
+The platform operator candidate workflow authenticates an exact immutable
+application release and checks its product receipt against the independently
+selected digest. It builds the Linux amd64 operator with the platform commit
+and tag embedded, then signs and verifies the binary and its inventory using
+both the Python and native verifiers. Native trust is scoped to the platform
+operator workflow and uses a producer-bound transaction cache. The workflow
+keeps these subjects in the workflow run for release qualification.
+Fresh install, upgrade, rollback, and recovery remain release gates.
+
+The native verifier accepts a promoted pairing only with two independently
+authenticated admission records. The application promotion authenticates the
+selected stable product inventory. Its original operator digest remains bound
+to that inventory for historical verification. A separate platform promotion
+binds the exact platform operator inventory and exact application admission
+bytes by digest, with distinct staged and published acceptance references.
+The operator-build workflow authenticates the candidate binary and inventory.
+The dedicated platform promotion workflow authorizes the pairing.
+
+The internal `verify-platform-release` command checks this pairing in private
+staging. It takes the same inputs as `verify-platform-operator`, followed by
+the application admission and platform admission paths. A publishing workflow
+and the installation and retained-state consumers must qualify the new
+admission before the bootstrap selects this path.
+
+Pass `--retain DIRECTORY` before the selection inputs to publish a new private
+directory containing the verified executable, release and admission records,
+proofs, and a selection record. The command prints the selection record's
+SHA-256 for the caller to retain independently. The form
+`verify-platform-release --retained DIRECTORY SHA256 TOOLS_DIR GH` authenticates
+the retained evidence again and checks it against that independently retained
+digest. The application and platform admission identities remain separate.
+
+The form `verify-platform-release --initialize INSTALLATION` followed by the
+same selection inputs downloads the signed application bundle and image lock
+from the selected product release. It verifies their signatures, digests,
+archive inventory, and image roles before publishing a new Verified version 2
+journal, the application payloads and the retained release evidence together.
+The journal binds the signed application identity, platform selection, and
+bundle validation. Historical version 1 journals retain their existing format.
+The form
+`verify-platform-release --installed INSTALLATION TOOLS_DIR GH` reopens the
+installation under its journal lock and rechecks the prepared bundle and
+retained release against the journal.
+
+The form `verify-platform-release --initialize-rootless INSTALLATION DOCKER
+HOST ENGINE` followed by the selection inputs also binds a rootless runtime
+on a fresh installation. It verifies the running platform executable against
+the signed operator, runs the existing Docker and Compose preflight, and
+retains the executable, runtime observation and creation receipt before the
+installation directory is published. The journal binds that evidence and
+reopening verifies it. This preflight path ends at Verified.
+
+The internal `install-platform-rootless INSTALLATION DOCKER HOST ENGINE` command
+takes the same release inputs and continues a fresh prepared installation in
+one invocation. It retains the installation lock, creation capabilities and
+loopback port across publication. It rechecks the signed product and exact
+running operator, observes the same rootless engine again, and runs the shared
+storage canary and managed application startup. It preserves Provisioning
+state for installed-journey qualification. The original installer and its
+historical release records continue through their existing entry point.
+
+Use the platform bootstrap's `--platform-release TAG` selector for an exact
+stable platform release with managed rootless defaults. The bootstrap reads
+the platform promotion from `installer-admission-TAG`, then verifies the
+platform operator, its application input receipt, and the exact application
+promotion named by the platform admission. The application receipt can name
+the historical `ElevenID/marty-ui` producer or its adopted
+`ElevenID/application` identity. Both the bootstrap and the native operator
+check the signed identities before native provisioning starts.
+
+`--check-compatibility --platform-release TAG` performs the release checks
+and reads Docker and Compose compatibility without creating an installation.
+A fresh installation prompts for confirmation or accepts explicit `--yes`.
+Promotion, published pair selection and the installed journeys still require
+qualification with the deployment owner before adopting the platform path.
+
+For pre-promotion qualification, the deployment owner can invoke
+`install-platform-candidate-rootless INSTALLATION DOCKER HOST ENGINE` from the
+private executable copy of the candidate. Pass the nine
+`verify-platform-operator` arguments in the same order, followed by the
+independently selected platform operator inventory SHA-256 and optional
+`--yes`. The same input form works with staged workflow artifacts and with
+the exact artifact bytes acquired from the immutable candidate release. The
+observer must capture the acquisition phase independently of this command.
+
+The candidate command authenticates the exact platform build and immutable
+application inventory and checks that the running binary matches the signed
+operator. It then uses the same private product bundle verification, rootless
+storage canary and managed startup as the admitted installer. It retains a
+candidate selection and holds the journal at Provisioning after startup.
+`verify-platform-release --installed-candidate INSTALLATION TOOLS_DIR GH`
+rechecks the candidate under the journal lock. The promoted reopen command
+requires the two signed admission records and rejects the candidate selection.
+This source interface supplies a candidate installation for the acceptance
+observer. Admission still requires independently authenticated installed
+journey results from the staged and published acquisitions.
+
+The protected-main Publish immutable platform operator candidate workflow
+selects a successful operator build by its source, run and attempt. It
+authenticates the archived candidate against the selected application input
+receipt and operator inventory digests. It publishes those seven assets to
+the exact tag as an immutable prerelease, then re-downloads each asset
+anonymously and records its digest. A matching draft can resume after an
+interruption. A matching immutable release is verified again. Conflicting
+tags, drafts and assets require reconciliation before publication.
+
+The publisher uses `PLATFORM_RELEASE_POLICY_TOKEN` with platform repository
+Administration read access for the immutable-release policy lookup. GitHub
+Actions uses its repository token for release content. The archived
+publication receipt identifies the exact producer, release and assets for the
+deployment owner's published-phase acquisition. The installed-journey
+observer still acquires the candidate independently on the qualification host.
 
 ## Shared identity crates
 

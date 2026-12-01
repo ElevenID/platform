@@ -8,7 +8,7 @@ main() (
     fail() { printf 'Marty installer: %s\n' "$*" >&2; exit 1; }
     usage() {
         printf '%s\n' \
-            'Usage: install.sh [--check-host | --check-compatibility] [--channel nightly|stable | --version TAG | --candidate-test NIGHTLY_TAG] [--install-dir PATH] [--foundation-file PATH | --external-oidc-file PATH] [--external-postgres-file PATH] [--hosting-file PATH] [--settings-file PATH] [--feature-profile-file PATH] [--acme-staging-roots PATH] [--yes]' \
+            'Usage: install.sh [--check-host | --check-compatibility] [--channel nightly|stable | --version TAG | --candidate-test NIGHTLY_TAG | --platform-release TAG] [--install-dir PATH] [--foundation-file PATH | --external-oidc-file PATH] [--external-postgres-file PATH] [--hosting-file PATH] [--settings-file PATH] [--feature-profile-file PATH] [--acme-staging-roots PATH] [--yes]' \
             'Supported host: Linux amd64, a regular non-root user, no-new-privileges, and an already-running rootless Docker daemon.' \
             'Run a downloaded copy with: /usr/bin/setpriv --no-new-privs -- sh /absolute/install.sh [options]' \
             '--check-host checks bootstrap tools, platform, process privileges, and rootless Docker connectivity, then exits without downloads or installation.' \
@@ -16,6 +16,7 @@ main() (
             '--check-compatibility downloads and authenticates the selected operator, runs its read-only Docker/Compose compatibility checks, then exits without creating an installation.' \
             'Compatibility checking cannot be combined with --check-host, --yes, or installation input paths; it does not check resources, payloads, images, or application readiness.' \
             '--candidate-test requires an exact published nightly tag and grants no Ready status; --channel and --version require signed installer admission.' \
+            '--platform-release TAG selects an exact stable platform operator and its signed application pairing for managed rootless installation.' \
             'Managed OpenBao is the default; --foundation-file is optional. Host setup is separate: the installer does not use sudo or install OS packages.' \
             '--external-oidc-file selects external login with managed OpenBao using a private JSON file at an absolute path; it cannot be combined with --foundation-file or host/compatibility checks. See docs/installer-external-oidc.md.' \
             '--external-postgres-file selects a preprovisioned TLS PostgreSQL endpoint and private password file; it requires --external-oidc-file. See docs/installer-external-postgres.md.' \
@@ -125,6 +126,7 @@ main() (
     }
     channel=nightly
     version=
+    platform_version=
     selection=
     destination=
     foundation_file=
@@ -146,13 +148,14 @@ main() (
             --yes) yes=true; shift ;;
             --check-host) check_host=true; shift ;;
             --check-compatibility) [ "$check_compatibility" = false ] || fail 'Repeated compatibility check'; check_compatibility=true; shift ;;
-            --channel|--version|--candidate-test|--install-dir|--foundation-file|--external-oidc-file|--external-postgres-file|--hosting-file|--settings-file|--feature-profile-file|--acme-staging-roots)
+            --channel|--version|--candidate-test|--platform-release|--install-dir|--foundation-file|--external-oidc-file|--external-postgres-file|--hosting-file|--settings-file|--feature-profile-file|--acme-staging-roots)
                 [ "$#" -ge 2 ] && [ -n "$2" ] || fail "Missing value for $1"
                 case "$2" in --*) fail "Missing value for $1" ;; esac
                 case "$1" in
                     --channel) [ -z "$selection" ] || fail 'Choose one release selector'; channel=$2; selection=channel ;;
                     --version) [ -z "$selection" ] || fail 'Choose one release selector'; version=$2; selection=version ;;
                     --candidate-test) [ -z "$selection" ] || fail 'Choose one release selector'; version=$2; selection=candidate; candidate_test=true ;;
+                    --platform-release) [ -z "$selection" ] || fail 'Choose one release selector'; platform_version=$2; selection=platform ;;
                     --install-dir) [ -z "$destination" ] || fail 'Repeated installation directory'; destination=$2 ;;
                     --foundation-file) [ -z "$foundation_file" ] || fail 'Repeated foundation input'; foundation_file=$2 ;;
                     --external-oidc-file) [ -z "$external_oidc_file" ] || fail 'Repeated external OIDC input'; external_oidc_file=$2 ;;
@@ -167,6 +170,15 @@ main() (
         esac
     done
     [ "$complete" = true ] || fail 'Incomplete bootstrap download; retry the original command'
+    if [ -n "$platform_version" ]; then
+        case "$platform_version" in
+            *[!v0-9.]*) fail 'Platform selection requires an exact stable release tag' ;;
+        esac
+        [ "${#platform_version}" -le 160 ] || fail 'Platform selection requires an exact stable release tag'
+        [ -z "$foundation_file$external_oidc_file$external_postgres_file$hosting_file$settings_file$feature_profile_file$acme_staging_roots" ] ||
+            fail 'Platform release selection currently supports the managed rootless defaults'
+        case "$destination" in ''|/*) ;; *) fail 'Platform installation directory must be absolute' ;; esac
+    fi
     case "$external_oidc_file" in ''|/*) ;; *) fail 'External OIDC input path must be absolute' ;; esac
     case "$external_postgres_file" in ''|/*) ;; *) fail 'External PostgreSQL input path must be absolute' ;; esac
     case "$feature_profile_file" in ''|/*) ;; *) fail 'Feature profile input path must be absolute' ;; esac
@@ -188,6 +200,10 @@ main() (
     case "$channel" in nightly|stable) ;; *) fail 'Channel must be nightly or stable' ;; esac
     require_rootless_process
     select_platform
+    if [ -n "$platform_version" ]; then
+        printf '%s\n' "$platform_version" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' ||
+            fail 'Platform selection requires an exact stable release tag'
+    fi
     if [ -n "$version" ]; then
         printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-nightly\.20[0-9]{6}\.[1-9][0-9]*)?$' || fail 'Invalid version'
     fi
@@ -197,9 +213,10 @@ main() (
     # Check dependencies before creating staging or installing its cleanup trap.
     "$requirements"
     stage=
+    platform_parent=
     create_stage() {
         stage=$(mktemp -d /tmp/marty-installer.XXXXXXXX) || fail 'Cannot create private download directory; /tmp must be writable with enough free space'
-        trap 'rm -rf -- "$stage"' EXIT
+        trap 'rm -rf -- "$stage"; if [ -n "$platform_parent" ]; then rmdir -- "$platform_parent" 2>/dev/null || :; fi' EXIT
         trap 'exit 130' INT
         trap 'exit 143' TERM
         mkdir "$stage/config" "$stage/cache" "$stage/home"
@@ -270,26 +287,34 @@ main() (
         "$jq" -er --arg key "$2" '.[$key] | select(type == "number" and . > 0 and . < 9007199254740992 and floor == .)' "$1"
     }
     verify() {
+        signer_repo=${6:-$repo}
+        case "$signer_repo:$2" in
+            ElevenID/marty-ui:cd.yml|ElevenID/marty-ui:nightly-release.yml|ElevenID/marty-ui:installer-promote.yml|\
+            ElevenID/application:cd.yml|ElevenID/application:installer-promote.yml) signer_repo_id=1140864197 ;;
+            ElevenID/platform:operator-release.yml|ElevenID/platform:installer-promote.yml) signer_repo_id=1459541945 ;;
+            *) fail 'Unsupported installer signing role' ;;
+        esac
         prepare_verifiers
         env -i PATH=/usr/bin:/bin HOME="$stage/home" XDG_CACHE_HOME="$stage/cache" \
             "$stage/cosign" verify-blob "$1" --bundle "$1.sigstore.json" \
-            --certificate-identity "https://github.com/$repo/.github/workflows/$2@refs/heads/main" \
+            --certificate-identity "https://github.com/$signer_repo/.github/workflows/$2@refs/heads/main" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null || fail 'Blob signature verification failed; no deployment operator was executed'
         env -i PATH=/usr/bin:/bin HOME="$stage/home" XDG_CACHE_HOME="$stage/cache" \
             GH_CONFIG_DIR="$stage/config" GH_HOST=github.com GH_PROMPT_DISABLED=1 \
-            "$gh" attestation verify "$1" --bundle "$1.provenance.jsonl" --repo "$repo" \
-            --signer-workflow "$repo/.github/workflows/$2" --source-ref refs/heads/main \
+            "$gh" attestation verify "$1" --bundle "$1.provenance.jsonl" --repo "$signer_repo" \
+            --signer-workflow "$signer_repo/.github/workflows/$2" --source-ref refs/heads/main \
             --source-digest "$3" --deny-self-hosted-runners \
             --predicate-type https://slsa.dev/provenance/v1 --format json > "$1.verified.json" || fail 'Provenance verification failed; no deployment operator was executed'
         "$jq" -e --arg source "$3" \
-            --arg signer "https://github.com/$repo/.github/workflows/$2@refs/heads/main" \
-            --arg invocation "https://github.com/$repo/actions/runs/$4/attempts/$5" '
+            --arg signer "https://github.com/$signer_repo/.github/workflows/$2@refs/heads/main" \
+            --arg repository "https://github.com/$signer_repo" --arg repository_id "$signer_repo_id" \
+            --arg invocation "https://github.com/$signer_repo/actions/runs/$4/attempts/$5" '
             type == "array" and length == 1 and
             (.[0].verificationResult.signature.certificate |
                 .issuer == "https://token.actions.githubusercontent.com"
                 and .runnerEnvironment == "github-hosted"
-                and .sourceRepositoryURI == "https://github.com/ElevenID/marty-ui"
-                and .sourceRepositoryIdentifier == "1140864197"
+                and .sourceRepositoryURI == $repository
+                and .sourceRepositoryIdentifier == $repository_id
                 and .sourceRepositoryDigest == $source
                 and .sourceRepositoryRef == "refs/heads/main"
                 and .buildSignerURI == $signer
@@ -300,6 +325,102 @@ main() (
         fetch "$1.sigstore.json" "$2.sigstore.json" 1048576
         fetch "$1.provenance.jsonl" "$2.provenance.jsonl" 1048576
     }
+    select_platform_release() {
+        platform_repo=ElevenID/platform
+        platform_base="https://github.com/$platform_repo/releases/download"
+        promotion="$stage/platform-installer-admission.json"
+        operator_inventory="$stage/platform-operator-inventory.json"
+        product_inputs="$stage/operator-product-inputs.json"
+        signed_download "$platform_base/installer-admission-$platform_version/platform-installer-admission.json" "$promotion" 65536
+        "$jq" -e '
+            .schema == "elevenid.platform-installer-admission/v1" and .repository == "ElevenID/platform"
+            and .platform == "linux/amd64" and .status == "accepted"
+            and (.operator_inventory_sha256 | test("^[0-9a-f]{64}$"))
+            and (.product_admission_sha256 | test("^[0-9a-f]{64}$"))
+        ' "$promotion" >/dev/null || fail 'Invalid platform admission'
+        promotion_source=$("$jq" -er '.promotion_source_sha | select(test("^[0-9a-f]{40}$"))' "$promotion")
+        promotion_run=$(run_field "$promotion" promotion_run_id)
+        promotion_attempt=$(run_field "$promotion" promotion_run_attempt)
+        verify "$promotion" installer-promote.yml "$promotion_source" "$promotion_run" "$promotion_attempt" "$platform_repo"
+
+        signed_download "$platform_base/$platform_version/platform-operator-inventory.json" "$operator_inventory" 16384
+        [ "$(digest "$operator_inventory")" = "$("$jq" -er '.operator_inventory_sha256' "$promotion")" ] ||
+            fail 'Platform inventory differs from its admission'
+        "$jq" -e --arg tag "$platform_version" --arg asset "$operator_asset" '
+            .schema == "elevenid.platform-operator-inventory/v1" and .repository == "ElevenID/platform"
+            and .platform == "linux/amd64" and .release_tag == $tag and .operator.name == $asset
+            and (.operator.size | type == "number" and . > 0 and . <= 536870912 and floor == .)
+            and (.operator.sha256 | test("^[0-9a-f]{64}$"))
+            and (.product_inputs_sha256 | test("^[0-9a-f]{64}$"))
+        ' "$operator_inventory" >/dev/null || fail 'Invalid selected platform operator inventory'
+        platform_source=$("$jq" -er '.source_sha | select(test("^[0-9a-f]{40}$"))' "$operator_inventory")
+        platform_run=$(run_field "$operator_inventory" build_run_id)
+        platform_attempt=$(run_field "$operator_inventory" build_run_attempt)
+        verify "$operator_inventory" operator-release.yml "$platform_source" "$platform_run" "$platform_attempt" "$platform_repo"
+
+        inputs_sha=$("$jq" -er '.product_inputs_sha256' "$operator_inventory")
+        fetch "$platform_base/$platform_version/operator-product-inputs.json" "$product_inputs" 65536
+        [ "$(digest "$product_inputs")" = "$inputs_sha" ] || fail 'Application input receipt differs from signed platform selection'
+        product_repo=$("$jq" -er '
+            select(.schema == "elevenid.operator-product-inputs/v1") | .producer_repository
+            | select(. == "ElevenID/marty-ui" or . == "ElevenID/application")
+        ' "$product_inputs")
+        product_tag=$("$jq" -er '.release_tag | select(length <= 160 and test("\\Av(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\z"))' "$product_inputs")
+        product_source=$("$jq" -er '.source_sha | select(test("^[0-9a-f]{40}$"))' "$product_inputs")
+        product_run=$(run_field "$product_inputs" build_run_id)
+        product_attempt=$(run_field "$product_inputs" build_run_attempt)
+        product_inventory_sha=$("$jq" -er '.inventory_sha256 | select(test("^[0-9a-f]{64}$"))' "$product_inputs")
+        product_base="https://github.com/$product_repo/releases/download"
+        product_admission="$stage/installer-admission.json"
+        product_inventory="$stage/installer-inventory.json"
+        signed_download "$product_base/installer-admission-$product_tag/installer-admission.json" "$product_admission" 65536
+        [ "$(digest "$product_admission")" = "$("$jq" -er '.product_admission_sha256' "$promotion")" ] ||
+            fail 'Application admission differs from the signed platform pairing'
+        "$jq" -e --arg repository "$product_repo" --arg tag "$product_tag" --arg source "$product_source" \
+            --arg sha "$product_inventory_sha" --argjson run "$product_run" --argjson attempt "$product_attempt" '
+            .schema == "elevenid.installer-admission/v1" and .repository == $repository
+            and .release_tag == $tag and .source_sha == $source and .status == "accepted"
+            and .platform == "linux/amd64" and .inventory_sha256 == $sha
+            and .build_run_id == $run and .build_run_attempt == $attempt
+        ' "$product_admission" >/dev/null || fail 'Application admission does not match the selected product'
+        product_promotion=$("$jq" -er '.promotion_source_sha | select(test("^[0-9a-f]{40}$"))' "$product_admission")
+        product_promotion_run=$(run_field "$product_admission" promotion_run_id)
+        product_promotion_attempt=$(run_field "$product_admission" promotion_run_attempt)
+        verify "$product_admission" installer-promote.yml "$product_promotion" "$product_promotion_run" "$product_promotion_attempt" "$product_repo"
+        signed_download "$product_base/$product_tag/installer-inventory.json" "$product_inventory" 65536
+        [ "$(digest "$product_inventory")" = "$product_inventory_sha" ] || fail 'Application inventory differs from its signed selection'
+        verify "$product_inventory" cd.yml "$product_source" "$product_run" "$product_attempt" "$product_repo"
+
+        signed_download "$platform_base/$platform_version/$operator_asset" "$stage/$operator_asset" 536870912
+        operator_sha=$("$jq" -er '.operator.sha256' "$operator_inventory")
+        [ "$(digest "$stage/$operator_asset")" = "$operator_sha" ] &&
+            [ "$(wc -c < "$stage/$operator_asset")" = "$("$jq" -er '.operator.size' "$operator_inventory")" ] ||
+            fail 'Platform operator differs from its admitted inventory'
+        verify "$stage/$operator_asset" operator-release.yml "$platform_source" "$platform_run" "$platform_attempt" "$platform_repo"
+        cp -- "$stage/$operator_asset" "$stage/marty-deploy"
+        [ "$(digest "$stage/marty-deploy")" = "$operator_sha" ] || fail 'Executable copy differs from verified platform operator'
+        chmod 700 "$stage/marty-deploy"
+        [ "$("$stage/marty-deploy" --build-identity)" = "$platform_source:$platform_version" ] || fail 'Platform operator build identity differs'
+    }
+    if [ -n "$platform_version" ]; then
+        command -v cp >/dev/null 2>&1 && command -v rmdir >/dev/null 2>&1 ||
+            fail 'Platform selection requires cp and rmdir'
+        select_platform_release
+        set -- "$stage" "$stage" "$gh" "$platform_source" "$platform_version" "$platform_run" "$platform_attempt" \
+            "$inputs_sha" "$product_inventory" "$product_admission" "$promotion"
+        if [ "$check_compatibility" = true ]; then
+            "$stage/marty-deploy" check-platform-rootless "$docker_bin" "$docker_endpoint" "$docker_engine_id" "$@"
+            return
+        fi
+        if [ -z "$destination" ]; then
+            case "${HOME:-}" in /*) ;; *) fail 'Platform default installation requires an absolute HOME' ;; esac
+            platform_parent=$(mktemp -d "$HOME/.marty-platform.XXXXXXXX") || fail 'Cannot create private platform installation parent'
+            destination="$platform_parent/installation"
+        fi
+        [ "$yes" = false ] || set -- "$@" --yes
+        "$stage/marty-deploy" install-platform-rootless "$destination" "$docker_bin" "$docker_endpoint" "$docker_engine_id" "$@"
+        return
+    fi
     if [ "$candidate_test" = true ]; then
         printf '%s\n' 'Marty candidate test: unqualified nightly; installation Ready is not granted.' >&2
         signed_download "$base/$version/installer-inventory.json" "$stage/installer-inventory.json" 65536
