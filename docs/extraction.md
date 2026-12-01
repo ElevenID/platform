@@ -83,3 +83,29 @@ expansion or installed-state migration is claimed by the local test results.
 ## Bootstrap reconciliation on November 30
 
 The platform bootstrap incorporates the external PostgreSQL and feature profile inputs from source PRs [#2060](https://github.com/ElevenID/marty-ui/pull/2060) and [#2099](https://github.com/ElevenID/marty-ui/pull/2099). The current script matches [the reviewed application source](https://github.com/ElevenID/marty-ui/blob/c31f35aa3cef6c3665d3bc22576520fa8aeca6d3/install.sh) at Git blob `3f7bb46f2e9c533555acada3d6d8b44eb05a2b64`. The source map above describes the initial import. The argument validation and operator handoff tests accompany this update.
+
+## Retained stable installer verification
+
+On December 1, 2026, the platform verifier at `3c55dc7b` authenticated the
+[immutable v1.1.292 installer](https://github.com/ElevenID/marty-ui/releases/tag/v1.1.292).
+GitHub recorded the successful protected-main [producer attempt](https://github.com/ElevenID/marty-ui/actions/runs/44026007182/attempts/1)
+in `.github/workflows/cd.yml` at source `ab8c96626100418f8a88a883380e807a575fbe16`.
+
+The verification used the Linux amd64 `gh` 2.103.2 and Cosign 3.1.4 binaries
+from the platform bootstrap. Both downloads matched their pinned sizes and
+SHA-256 digests. Each of the five listed subjects passed SLSA provenance
+verification for the original producer invocation and separate Cosign signature
+verification. The signed inventory digest is
+`32f356b91c175b41d811114d6ca1f96052cf2386ad0bb2420aecbe695206714c`.
+Each inventory entry matched the retained subject's bytes.
+
+| Inventory entry | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `install.sh` | 28669 | `2cfa72bc75b4a74582d7f51aabf95ea13244016a283e138f70c77b9ad2bd3bf7` |
+| `marty-deploy-linux-amd64` | 30551624 | `3dd9d0b6fafda39e40773601c079be60773e2f7c1dc9d26175041f8dc1b2092a` |
+| `prepared-selfhost-bundle.zip` | 719949 | `2aee0c8ed81cd167098236deea1220f8c2ed29de6f883f0d89bc1407f0f33ee9` |
+| `prepared-selfhost-images.json` | 4117 | `c260bc05631df28f0057561776ff266d2778e9a0ee35b9e3558fc56fa37a53dc` |
+
+This verifies retained release bytes and historical trust from the platform
+checkout. Host install, image execution, promotion, upgrade and recovery
+remain part of the deployment qualification.
