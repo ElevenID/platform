@@ -26,7 +26,7 @@ const GH_SHA: &str = "cbfdc94f3a5c0713c0d6df3e0a1d88a59a76b0c52332aad7d21d112f9d
 // change to that policy must change this revision. Nothing is persisted across
 // transactions, executables, or policy revisions.
 const VERIFICATION_POLICY: [&str; 12] = [
-    "elevenid.installer-blob-verification/v3",
+    "elevenid.installer-blob-verification/v4",
     crate::installer_release::REPOSITORY,
     APPLICATION_REPOSITORY,
     PLATFORM_REPOSITORY,
@@ -139,6 +139,17 @@ struct PlatformOperatorAsset {
 
 /// Verify the platform subjects and the separately signed stable application inventory.
 pub fn verify_platform_operator(args: &[String]) -> Result<()> {
+    verify_platform_candidate(args).map(|_| ())
+}
+
+struct VerifiedPlatformCandidate {
+    tools: VerificationTools,
+    product: release::Inventory,
+    product_inventory_bytes: Vec<u8>,
+    operator_inventory_bytes: Vec<u8>,
+}
+
+fn verify_platform_candidate(args: &[String]) -> Result<VerifiedPlatformCandidate> {
     let [directory, stage, gh, source, tag, run, attempt, product_digest, product_inventory] = args
     else {
         return Err("platform operator verification requires the exact paths and selection".into());
@@ -163,14 +174,9 @@ pub fn verify_platform_operator(args: &[String]) -> Result<()> {
     let receipt = read_private_record(&directory.join("operator-product-inputs.json"))?;
     let product =
         release::bind_operator_product(&receipt, product_digest, &product_inventory_bytes)?;
-    let product_repository = if product.repository == REPOSITORY {
-        REPOSITORY
-    } else {
-        APPLICATION_REPOSITORY
-    };
     if tools.verify_with_producer(
         product_inventory_path,
-        product_repository,
+        product_repository(&product)?,
         APPLICATION_STABLE_WORKFLOW,
         &product.source_sha,
         product.build_run_id,
@@ -216,6 +222,75 @@ pub fn verify_platform_operator(args: &[String]) -> Result<()> {
     check_private_asset(&operator, &record.operator.sha256, record.operator.size)?;
     if verify(&operator)? != record.operator.sha256 {
         return Err("signed platform operator differs from inventory".into());
+    }
+    Ok(VerifiedPlatformCandidate {
+        tools,
+        product,
+        product_inventory_bytes,
+        operator_inventory_bytes: bytes,
+    })
+}
+
+fn product_repository(product: &release::Inventory) -> Result<&'static str> {
+    match product.repository.as_str() {
+        REPOSITORY => Ok(REPOSITORY),
+        APPLICATION_REPOSITORY => Ok(APPLICATION_REPOSITORY),
+        _ => Err("unsupported application producer".into()),
+    }
+}
+
+/// Verify a promoted pairing without creating installation state or running it.
+pub fn verify_platform_release(args: &[String]) -> Result<()> {
+    let [candidate @ .., product_admission, platform_admission] = args else {
+        return Err("platform release verification requires both admission records".into());
+    };
+    let candidate = verify_platform_candidate(candidate)?;
+    let product_path = Path::new(product_admission);
+    let product_bytes = read_private_record(product_path)?;
+    let product = release::bind_product_admission(
+        &product_bytes,
+        &candidate.product,
+        &candidate.product_inventory_bytes,
+    )?;
+    let platform_path = Path::new(platform_admission);
+    let platform_bytes = read_private_record(platform_path)?;
+    let platform = release::bind_platform_admission(
+        &platform_bytes,
+        &candidate.operator_inventory_bytes,
+        &product_bytes,
+    )?;
+    let tools = &candidate.tools;
+    for (path, bytes, repository, source, run, attempt) in [
+        (
+            product_path,
+            &product_bytes,
+            product_repository(&candidate.product)?,
+            product.promotion_source_sha.as_str(),
+            product.promotion_run_id,
+            product.promotion_run_attempt,
+        ),
+        (
+            platform_path,
+            &platform_bytes,
+            PLATFORM_REPOSITORY,
+            platform.promotion_source_sha.as_str(),
+            platform.promotion_run_id,
+            platform.promotion_run_attempt,
+        ),
+    ] {
+        tools.check_tools()?;
+        if tools.verify_with_producer(
+            path,
+            repository,
+            release::PROMOTION_WORKFLOW,
+            source,
+            run,
+            attempt,
+            crate::installer_runtime::run_installer_verifier,
+        )? != release::sha256(bytes)
+        {
+            return Err("admission changed during verification".into());
+        }
     }
     Ok(())
 }
@@ -353,8 +428,16 @@ impl VerificationTools {
         ]
         .contains(&workflow);
         if !((repository == REPOSITORY && application_workflow)
-            || (repository == APPLICATION_REPOSITORY && workflow == APPLICATION_STABLE_WORKFLOW)
-            || (repository == PLATFORM_REPOSITORY && workflow == PLATFORM_OPERATOR_WORKFLOW))
+            || (repository == APPLICATION_REPOSITORY
+                && matches!(
+                    workflow,
+                    APPLICATION_STABLE_WORKFLOW | release::PROMOTION_WORKFLOW
+                ))
+            || (repository == PLATFORM_REPOSITORY
+                && matches!(
+                    workflow,
+                    PLATFORM_OPERATOR_WORKFLOW | release::PROMOTION_WORKFLOW
+                )))
             || !regex::Regex::new(r"\A[0-9a-f]{40}\z")
                 .unwrap()
                 .is_match(source)
@@ -599,7 +682,7 @@ mod tests {
     }
 
     #[test]
-    fn renamed_application_only_authorizes_stable_product_inventory() {
+    fn renamed_application_only_authorizes_its_stable_product_and_promotion_roles() {
         let (_directory, subject, tools) = fixture();
         let application = certificate()
             .replace(REPOSITORY, APPLICATION_REPOSITORY)
@@ -615,10 +698,7 @@ mod tests {
                 |_, _, _| Ok(application.clone()),
             )
             .unwrap();
-        for workflow in [
-            PLATFORM_OPERATOR_WORKFLOW,
-            crate::installer_release::PROMOTION_WORKFLOW,
-        ] {
+        for workflow in [PLATFORM_OPERATOR_WORKFLOW, WORKFLOW] {
             assert!(tools
                 .verify_with_producer(
                     &subject,
@@ -627,10 +707,42 @@ mod tests {
                     SOURCE,
                     42,
                     2,
-                    |_, _, _| panic!("workflow is outside the stable product inventory scope"),
+                    |_, _, _| panic!("workflow is outside the stable product scope"),
                 )
                 .is_err());
         }
+    }
+
+    #[test]
+    fn platform_build_signature_does_not_authorize_promotion() {
+        let (_directory, subject, tools) = fixture();
+        let platform = certificate()
+            .replace(REPOSITORY, PLATFORM_REPOSITORY)
+            .replace(WORKFLOW, PLATFORM_OPERATOR_WORKFLOW)
+            .replace("1140864197", "1459541945");
+        assert!(tools
+            .verify_with_producer(
+                &subject,
+                PLATFORM_REPOSITORY,
+                release::PROMOTION_WORKFLOW,
+                SOURCE,
+                42,
+                2,
+                |_, _, _| Ok(platform.clone()),
+            )
+            .is_err());
+        let promoted = platform.replace(PLATFORM_OPERATOR_WORKFLOW, release::PROMOTION_WORKFLOW);
+        tools
+            .verify_with_producer(
+                &subject,
+                PLATFORM_REPOSITORY,
+                release::PROMOTION_WORKFLOW,
+                SOURCE,
+                42,
+                2,
+                |_, _, _| Ok(promoted.clone()),
+            )
+            .unwrap();
     }
 
     #[test]

@@ -144,6 +144,61 @@ pub struct Admission {
     pub promotion_run_attempt: u64,
     pub acceptance: Acceptance,
 }
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PlatformAdmission {
+    schema: String,
+    repository: String,
+    platform: String,
+    status: String,
+    operator_inventory_sha256: String,
+    product_admission_sha256: String,
+    pub promotion_source_sha: String,
+    pub promotion_run_id: u64,
+    pub promotion_run_attempt: u64,
+    acceptance: Acceptance,
+}
+
+/// Bind promotion to the exact platform inventory and historical product admission.
+/// Callers must independently authenticate each subject and its signing role.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn bind_platform_admission(
+    admission_bytes: &[u8],
+    operator_inventory_bytes: &[u8],
+    product_admission_bytes: &[u8],
+) -> Result<PlatformAdmission> {
+    let record: PlatformAdmission = typed(decode(admission_bytes, MAX_RECORD)?)?;
+    require(
+        record.schema == "elevenid.platform-installer-admission/v1"
+            && record.repository == PLATFORM_REPOSITORY
+            && record.platform == "linux/amd64"
+            && record.status == "accepted"
+            && record.operator_inventory_sha256 == sha256(operator_inventory_bytes)
+            && record.product_admission_sha256 == sha256(product_admission_bytes)
+            && sha(&record.promotion_source_sha, 40)
+            && positive(record.promotion_run_id)
+            && positive(record.promotion_run_attempt)
+            && record.acceptance.staged.run_id != record.acceptance.published.run_id
+            && record.acceptance.staged.sha256 != record.acceptance.published.sha256,
+        "platform admission differs from the selected release or its promotion",
+    )?;
+    validate_acceptance(&record.acceptance)?;
+    Ok(record)
+}
+
+fn validate_acceptance(acceptance: &Acceptance) -> Result<()> {
+    for evidence in [&acceptance.staged, &acceptance.published] {
+        require(
+            sha(&evidence.sha256, 64)
+                && positive(evidence.run_id)
+                && positive(evidence.run_attempt),
+            "invalid acceptance reference",
+        )?;
+    }
+    Ok(())
+}
 /// A bounded authorization to exercise a candidate, never consumer admission.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -721,10 +776,14 @@ pub(crate) fn bind_operator_product(
 }
 
 pub fn parse_admission(bytes: &[u8]) -> Result<Admission> {
+    parse_admission_for(bytes, REPOSITORY)
+}
+
+fn parse_admission_for(bytes: &[u8], repository: &str) -> Result<Admission> {
     let a: Admission = typed(decode(bytes, MAX_RECORD)?)?;
     require(
         a.schema == "elevenid.installer-admission/v1"
-            && a.repository == REPOSITORY
+            && a.repository == repository
             && a.platform == "linux/amd64"
             && a.status == "accepted",
         "admission identity differs",
@@ -743,14 +802,7 @@ pub fn parse_admission(bytes: &[u8]) -> Result<Admission> {
             && positive(a.promotion_run_attempt),
         "invalid admission binding",
     )?;
-    for evidence in [&a.acceptance.staged, &a.acceptance.published] {
-        require(
-            sha(&evidence.sha256, 64)
-                && positive(evidence.run_id)
-                && positive(evidence.run_attempt),
-            "invalid acceptance reference",
-        )?;
-    }
+    validate_acceptance(&a.acceptance)?;
     Ok(a)
 }
 pub fn parse_channel(bytes: &[u8], now: u64) -> Result<Channel> {
@@ -809,16 +861,45 @@ pub fn bind_release(
     require(
         a.source_sha == expected_source
             && a.release_tag == expected_tag
+            && a.operator_sha256 == operator_sha,
+        "admitted release bytes or producer differ",
+    )?;
+    bind_admission_inventory(&a, &inv, inventory_bytes)?;
+    Ok((a, inv))
+}
+
+fn bind_admission_inventory(a: &Admission, inv: &Inventory, inventory_bytes: &[u8]) -> Result<()> {
+    require(
+        inv.repository == a.repository
             && inv.source_sha == a.source_sha
             && inv.release_tag == a.release_tag
             && inv.build_run_id == a.build_run_id
             && inv.build_run_attempt == a.build_run_attempt
             && sha256(inventory_bytes) == a.inventory_sha256
-            && inv.artifact("marty-deploy-linux-amd64")?.sha256 == a.operator_sha256
-            && a.operator_sha256 == operator_sha,
+            && inv.artifact("marty-deploy-linux-amd64")?.sha256 == a.operator_sha256,
         "admitted release bytes or producer differ",
+    )
+}
+
+/// Validate a stable product admission against an independently verified
+/// inventory. Its historical operator digest authenticates the original
+/// product record and is not the selected platform executable.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn bind_product_admission(
+    admission_bytes: &[u8],
+    inventory: &Inventory,
+    inventory_bytes: &[u8],
+) -> Result<Admission> {
+    require(
+        matches!(
+            inventory.repository.as_str(),
+            REPOSITORY | APPLICATION_REPOSITORY
+        ) && release_tier(&inventory.release_tag)? == "stable",
+        "platform installation requires a stable application release",
     )?;
-    Ok((a, inv))
+    let admission = parse_admission_for(admission_bytes, &inventory.repository)?;
+    bind_admission_inventory(&admission, inventory, inventory_bytes)?;
+    Ok(admission)
 }
 pub fn bind_channel(
     channel_bytes: &[u8],
@@ -861,8 +942,8 @@ pub(crate) fn verify_gh_certificate_for(
     attempt: u64,
 ) -> Result<()> {
     let repository_id = match (repository, workflow) {
-        (PLATFORM_REPOSITORY, PLATFORM_OPERATOR_WORKFLOW) => "1459541945",
-        (APPLICATION_REPOSITORY, APPLICATION_STABLE_WORKFLOW) => "1140864197",
+        (PLATFORM_REPOSITORY, PLATFORM_OPERATOR_WORKFLOW | PROMOTION_WORKFLOW) => "1459541945",
+        (APPLICATION_REPOSITORY, APPLICATION_STABLE_WORKFLOW | PROMOTION_WORKFLOW) => "1140864197",
         (REPOSITORY, name) if name != PLATFORM_OPERATOR_WORKFLOW => "1140864197",
         _ => return Err("invalid expected certificate producer".into()),
     };
@@ -1018,6 +1099,52 @@ mod tests {
          "promotion_source_sha":"b".repeat(40),"promotion_run_id":99,"promotion_run_attempt":2,
          "acceptance":{"staged":{"sha256":"d".repeat(64),"run_id":90,"run_attempt":1},
          "published":{"sha256":"e".repeat(64),"run_id":91,"run_attempt":2}}})
+    }
+
+    #[test]
+    fn platform_promotion_binds_distinct_operator_and_product_admissions() {
+        let mut inventory = inventory();
+        inventory["release_tag"] = json!("v1.2.3");
+        inventory["repository"] = json!(APPLICATION_REPOSITORY);
+        let product_inventory = bytes(&inventory);
+        let mut product = admission(&product_inventory);
+        product["release_tag"] = inventory["release_tag"].clone();
+        product["repository"] = inventory["repository"].clone();
+        let product_bytes = bytes(&product);
+        let selected = parse_inventory_for(&product_inventory, APPLICATION_REPOSITORY).unwrap();
+        bind_product_admission(&product_bytes, &selected, &product_inventory).unwrap();
+
+        let operator_inventory = br#"{"source_sha":"independent platform commit"}"#;
+        let admission = json!({
+            "schema": "elevenid.platform-installer-admission/v1",
+            "repository": PLATFORM_REPOSITORY,
+            "platform": "linux/amd64",
+            "status": "accepted",
+            "operator_inventory_sha256": sha256(operator_inventory),
+            "product_admission_sha256": sha256(&product_bytes),
+            "promotion_source_sha": "e".repeat(40),
+            "promotion_run_id": 120,
+            "promotion_run_attempt": 2,
+            "acceptance": product["acceptance"],
+        });
+        let admitted = bytes(&admission);
+        bind_platform_admission(&admitted, operator_inventory, &product_bytes).unwrap();
+        assert!(parse_admission(&admitted).is_err());
+        assert!(
+            bind_platform_admission(&admitted, b"another platform inventory", &product_bytes)
+                .is_err()
+        );
+
+        product["operator_sha256"] = json!("f".repeat(64));
+        let changed_product = bytes(&product);
+        assert!(bind_product_admission(&changed_product, &selected, &product_inventory).is_err());
+        assert!(bind_platform_admission(&admitted, operator_inventory, &changed_product).is_err());
+
+        let mut repeated = admission;
+        repeated["acceptance"]["published"] = repeated["acceptance"]["staged"].clone();
+        assert!(
+            bind_platform_admission(&bytes(&repeated), operator_inventory, &product_bytes).is_err()
+        );
     }
     fn channel(a: &[u8]) -> Value {
         json!({"schema":"elevenid.installer-channel/v1","repository":REPOSITORY,"channel":"nightly","generation":1,

@@ -195,6 +195,21 @@ operator workflow and uses a producer-bound transaction cache. The workflow
 keeps these subjects in the workflow run for release qualification.
 Fresh install, upgrade, rollback, and recovery remain release gates.
 
+The native verifier accepts a promoted pairing only with two independently
+authenticated admission records. The application promotion authenticates the
+selected stable product inventory. Its original operator digest remains bound
+to that inventory for historical verification. A separate platform promotion
+binds the exact platform operator inventory and exact application admission
+bytes by digest, with distinct staged and published acceptance references.
+The operator-build workflow authenticates the candidate binary and inventory.
+The dedicated platform promotion workflow authorizes the pairing.
+
+The internal `verify-platform-release` command checks this pairing in private
+staging. It takes the same inputs as `verify-platform-operator`, followed by
+the application admission and platform admission paths. A publishing workflow
+and the installation and retained-state consumers must qualify the new
+admission before the bootstrap selects this path.
+
 ## Shared identity crates
 
 The platform workspace builds `marty-managed-key-reference` and
