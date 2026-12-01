@@ -18,7 +18,7 @@ from pathlib import Path
 
 from product_evidence_intake import bind_report, read_json, require
 
-REPO = "ElevenID/marty-ui"
+from product_package_identity import LEGACY_PRODUCT_REPOSITORY, PRODUCT_REPOSITORIES, PRODUCT_REPOSITORY_ID
 PRODUCER_WORKFLOW = ".github/workflows/product-packages.yml"
 VERIFIER_WORKFLOW = ".github/workflows/product-verification.yml"
 SHA = re.compile(r"[0-9a-f]{40}\Z")
@@ -32,15 +32,22 @@ def gh(*args: str) -> bytes:
 
 
 def api(path: str) -> dict:
-    return json.loads(gh("api", f"repos/{REPO}/{path}"))
+    return json.loads(gh("api", f"repositories/{PRODUCT_REPOSITORY_ID}/{path}"))
 
 
-def exact_run(run_id: str, workflow: str) -> dict:
+def exact_run(run_id: str, workflow: str, *,
+              signed_repository: str = LEGACY_PRODUCT_REPOSITORY) -> dict:
+    require(signed_repository in PRODUCT_REPOSITORIES, "unknown signed product repository")
     require(RUN.fullmatch(run_id) is not None, "run ID is invalid")
     run = api(f"actions/runs/{run_id}")
+    repository = run.get("repository") or {}
+    current_repository = repository.get("full_name")
     require(
         run.get("id") == int(run_id)
-        and run.get("repository", {}).get("full_name") == REPO
+        and current_repository in PRODUCT_REPOSITORIES
+        and (current_repository == signed_repository or signed_repository == LEGACY_PRODUCT_REPOSITORY)
+        and repository.get("id") == int(PRODUCT_REPOSITORY_ID)
+        and (run.get("head_repository") or {}).get("id") == int(PRODUCT_REPOSITORY_ID)
         and run.get("path") == workflow
         and run.get("head_branch") == "main"
         and run.get("event") == "workflow_dispatch"
@@ -63,6 +70,8 @@ def exact_artifact(run: dict, name: str) -> dict:
     require(
         artifact.get("expired") is False
         and artifact.get("workflow_run", {}).get("id") == run["id"]
+        and artifact["workflow_run"].get("repository_id") == int(PRODUCT_REPOSITORY_ID)
+        and artifact["workflow_run"].get("head_repository_id") == int(PRODUCT_REPOSITORY_ID)
         and artifact["workflow_run"].get("head_sha") == run["head_sha"]
         and artifact["workflow_run"].get("head_branch") == "main"
         and isinstance(artifact.get("digest"), str)
@@ -75,7 +84,7 @@ def exact_artifact(run: dict, name: str) -> dict:
 def download(run: dict, artifact: dict, destination: Path, expected: set[str]) -> None:
     destination.mkdir()
     gh(
-        "run", "download", str(run["id"]), "--repo", REPO,
+        "run", "download", str(run["id"]), "--repo", run["repository"]["full_name"],
         "--name", artifact["name"], "--dir", str(destination),
     )
     actual = {item.name for item in destination.iterdir() if item.is_file()}
@@ -85,11 +94,13 @@ def download(run: dict, artifact: dict, destination: Path, expected: set[str]) -
             "downloaded artifact contains a link")
 
 
-def signed_subject(path: Path, run: dict) -> str:
+def signed_subject(path: Path, run: dict, *,
+                   verifier_repository: str = LEGACY_PRODUCT_REPOSITORY) -> str:
+    require(verifier_repository in PRODUCT_REPOSITORIES, "unknown product verifier repository")
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     arguments = (
-        "attestation", "verify", str(path), "--repo", REPO,
-        "--signer-workflow", f"{REPO}/{VERIFIER_WORKFLOW}",
+        "attestation", "verify", str(path), "--repo", verifier_repository,
+        "--signer-workflow", f"{verifier_repository}/{VERIFIER_WORKFLOW}",
         "--source-digest", run["head_sha"], "--source-ref", "refs/heads/main",
         "--deny-self-hosted-runners", "--format", "json",
     )
@@ -101,8 +112,9 @@ def signed_subject(path: Path, run: dict) -> str:
             if attempt == 2:
                 raise
             time.sleep(attempt + 1)
-    invocation = f"https://github.com/{REPO}/actions/runs/{run['id']}/attempts/{run['run_attempt']}"
-    signer = f"https://github.com/{REPO}/{VERIFIER_WORKFLOW}@refs/heads/main"
+    repository_uri = f"https://github.com/{verifier_repository}"
+    invocation = f"{repository_uri}/actions/runs/{run['id']}/attempts/{run['run_attempt']}"
+    signer = f"{repository_uri}/{VERIFIER_WORKFLOW}@refs/heads/main"
     for item in verified:
         result = item.get("verificationResult", {})
         certificate = result.get("signature", {}).get("certificate", {})
@@ -111,9 +123,12 @@ def signed_subject(path: Path, run: dict) -> str:
             certificate.get("runInvocationURI") == invocation
             and certificate.get("subjectAlternativeName") == signer
             and certificate.get("githubWorkflowSHA") == run["head_sha"]
-            and certificate.get("githubWorkflowRepository") == REPO
+            and certificate.get("githubWorkflowRepository") == verifier_repository
             and certificate.get("githubWorkflowRef") == "refs/heads/main"
             and certificate.get("runnerEnvironment") == "github-hosted"
+            and (verifier_repository == LEGACY_PRODUCT_REPOSITORY
+                 or (certificate.get("sourceRepositoryURI") == repository_uri
+                     and certificate.get("sourceRepositoryIdentifier") == PRODUCT_REPOSITORY_ID))
             and any(subject.get("name") == path.name
                     and subject.get("digest", {}).get("sha256") == digest
                     for subject in subjects)
@@ -136,10 +151,12 @@ def package_from_archive(archive: Path, destination: Path) -> Path:
     return destination
 
 
-def authenticate(product: str, producer_id: str, verifier_id: str) -> dict:
+def authenticate(product: str, producer_id: str, verifier_id: str, *,
+                 producer_repository: str = LEGACY_PRODUCT_REPOSITORY,
+                 verifier_repository: str = LEGACY_PRODUCT_REPOSITORY) -> dict:
     require(product in {"marty-server", "marty-console"}, "product is invalid")
-    verifier = exact_run(verifier_id, VERIFIER_WORKFLOW)
-    producer = exact_run(producer_id, PRODUCER_WORKFLOW)
+    verifier = exact_run(verifier_id, VERIFIER_WORKFLOW, signed_repository=verifier_repository)
+    producer = exact_run(producer_id, PRODUCER_WORKFLOW, signed_repository=producer_repository)
     report_name = (f"product-verification-{product}-{producer_id}-"
                    f"{verifier_id}-{verifier['run_attempt']}")
     report_artifact = exact_artifact(verifier, report_name)
@@ -147,7 +164,7 @@ def authenticate(product: str, producer_id: str, verifier_id: str) -> dict:
         root = Path(temporary)
         reports = root / "reports"
         download(verifier, report_artifact, reports, SUBJECTS)
-        signed = {name: signed_subject(reports / name, verifier)
+        signed = {name: signed_subject(reports / name, verifier, verifier_repository=verifier_repository)
                   for name in sorted(SUBJECTS)}
         checksum = (reports / "verification.json.sha256").read_text(encoding="ascii")
         require(checksum == signed["verification.json"].removeprefix("sha256:")
@@ -156,7 +173,7 @@ def authenticate(product: str, producer_id: str, verifier_id: str) -> dict:
         detail = read_json(reports / "verification-detail.json")
         require(
             report.get("verification") == {
-                "repository": REPO, "workflow": VERIFIER_WORKFLOW,
+                "repository": verifier_repository, "workflow": VERIFIER_WORKFLOW,
                 "run_id": verifier_id, "run_attempt": str(verifier["run_attempt"]),
                 "conclusion": "success",
             }
@@ -166,7 +183,7 @@ def authenticate(product: str, producer_id: str, verifier_id: str) -> dict:
                 "run_attempt": str(producer["run_attempt"]),
             }
             and report["candidate"].get("source") == {
-                "repository": REPO, "commit": producer["head_sha"],
+                "repository": producer_repository, "commit": producer["head_sha"],
             },
             "signed report identity differs from authenticated runs",
         )
@@ -185,7 +202,8 @@ def authenticate(product: str, producer_id: str, verifier_id: str) -> dict:
         archive = candidate / "product-package.tar.gz"
         package = package_from_archive(archive, root / "product-package.json")
         pending = bind_report(package, archive, reports / "verification.json",
-                              signed["verification.json"])
+                              signed["verification.json"], producer_repository=producer_repository,
+                              verifier_repository=verifier_repository)
         require(pending["verification"] == report["verification"],
                 "structural intake changed verifier identity")
         return {
@@ -213,11 +231,14 @@ def authenticate(product: str, producer_id: str, verifier_id: str) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--product", choices=("marty-server", "marty-console"), required=True)
+    parser.add_argument("--producer-repository", choices=PRODUCT_REPOSITORIES, default=LEGACY_PRODUCT_REPOSITORY)
+    parser.add_argument("--verifier-repository", choices=PRODUCT_REPOSITORIES, default=LEGACY_PRODUCT_REPOSITORY)
     parser.add_argument("--producer-run-id", required=True)
     parser.add_argument("--verifier-run-id", required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    record = authenticate(args.product, args.producer_run_id, args.verifier_run_id)
+    record = authenticate(args.product, args.producer_run_id, args.verifier_run_id,
+                          producer_repository=args.producer_repository, verifier_repository=args.verifier_repository)
     with args.output.open("x", encoding="utf-8", newline="\n") as output:
         json.dump(record, output, sort_keys=True, indent=2)
         output.write("\n")
