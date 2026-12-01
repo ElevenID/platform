@@ -310,7 +310,45 @@ pub(super) fn initialize_rootless(
     engine: &str,
     args: &[String],
 ) -> Result<()> {
-    prepare_rootless(installation, docker, host, engine, args).map(|_| ())
+    prepare_rootless(installation, docker, host, engine, args, false).map(|_| ())
+}
+
+pub(super) fn check_rootless(
+    docker: &Path,
+    host: &str,
+    engine: &str,
+    args: &[String],
+) -> Result<()> {
+    crate::installer_command::require_rootless_process()?;
+    let stage = Path::new(
+        args.get(1)
+            .ok_or("platform compatibility requires verifier staging")?,
+    );
+    let (_, release) = super::check_platform_release(args)?;
+    observe_rootless(docker, host, engine, stage, &release)?;
+    println!("Signed platform and application pairing verified. Rootless Docker and Compose compatibility checks passed.");
+    Ok(())
+}
+
+fn observe_rootless(
+    docker: &Path,
+    host: &str,
+    engine: &str,
+    stage: &Path,
+    release: &CheckedPlatformRelease,
+) -> Result<(PathBuf, DockerObservation)> {
+    if !cfg!(target_arch = "x86_64") {
+        return Err("platform rootless operation requires Linux amd64".into());
+    }
+    let executable = std::env::current_exe().map_err(|_| "cannot locate running installer")?;
+    if operator_digest(&executable)? != release.operator_sha256 {
+        return Err("running operator differs from signed platform selection".into());
+    }
+    let observed =
+        DockerRunner::new_for_profile(docker, host, engine, stage, RuntimeProfile::Rootless)?
+            .preflight()?;
+    crate::installer_compose::require_version(&observed.compose_version)?;
+    Ok((executable, observed))
 }
 
 fn prepare_rootless(
@@ -319,6 +357,7 @@ fn prepare_rootless(
     host: &str,
     engine: &str,
     args: &[String],
+    confirm_install: bool,
 ) -> Result<PublishedInstallation<CheckedPlatformRelease>> {
     crate::installer_command::require_rootless_process()?;
     let stage = Path::new(
@@ -329,14 +368,10 @@ fn prepare_rootless(
         return Err("rootless installation requires Linux amd64 and persistent storage outside verifier staging".into());
     }
     initialize_release(installation, args, |release| {
-        let executable = std::env::current_exe().map_err(|_| "cannot locate running installer")?;
-        if operator_digest(&executable)? != release.operator_sha256 {
-            return Err("running operator differs from signed platform selection".into());
+        let (executable, observed) = observe_rootless(docker, host, engine, stage, release)?;
+        if confirm_install {
+            crate::installer_command::confirm(installation)?;
         }
-        let observed =
-            DockerRunner::new_for_profile(docker, host, engine, stage, RuntimeProfile::Rootless)?
-                .preflight()?;
-        crate::installer_compose::require_version(&observed.compose_version)?;
         let port_reservation =
             TcpListener::bind(("127.0.0.1", 0)).map_err(|_| "cannot select local OpenBao port")?;
         let runtime = RuntimeBinding {
@@ -365,12 +400,13 @@ pub(super) fn install_rootless(
     host: &str,
     engine: &str,
     args: &[String],
+    assume_yes: bool,
 ) -> Result<()> {
     let PublishedInstallation {
         mut state,
         payload: release,
         runtime,
-    } = prepare_rootless(installation, docker, host, engine, args)?;
+    } = prepare_rootless(installation, docker, host, engine, args, !assume_yes)?;
     let runtime = runtime.ok_or("prepared rootless runtime is absent")?;
     state.with_inspection(|view| {
         view.require_path_binding(installation)?;

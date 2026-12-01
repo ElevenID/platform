@@ -66,6 +66,11 @@ def test_help_does_not_require_docker_or_downloads(monkeypatch):
     (["--version", "v1.2.3?x=y"], "Invalid version"),
     (["--candidate-test", "v1.2.3"], "Candidate testing requires an exact nightly tag"),
     (["--candidate-test", "v1.2.3-nightly.20261027.42", "--version", "v1.2.3"], "Choose one"),
+    (["--platform-release", "v1.2.3", "--version", "v1.2.3"], "Choose one"),
+    (["--platform-release", "v1.2.3\nother"], "exact stable release tag"),
+    (["--platform-release", "v01.2.3"], "exact stable release tag"),
+    (["--platform-release", "v1.2.3", "--settings-file", "/private/input"], "managed rootless defaults"),
+    (["--platform-release", "v1.2.3", "--install-dir", "relative"], "must be absolute"),
     (["--install-dir", "/one", "--install-dir", "/two"], "Repeated"),
     (["--foundation-file"], "Missing value"),
     (["--foundation-file", "--yes"], "Missing value"),
@@ -356,7 +361,8 @@ def test_truncated_script_cannot_enter_main():
 def test_no_ambient_verifier_or_unsigned_download_execution():
     source = SCRIPT.read_text()
     assert source.index('"$(digest "$2")" = "$3"') < source.index('chmod 700 "$stage/jq"')
-    assert source.index('verify "$stage/marty-deploy"') < source.index('"$stage/marty-deploy" --build-identity')
+    legacy = source.split('    if [ "$candidate_test" = true ]; then\n        printf', 1)[1]
+    assert legacy.index('verify "$stage/marty-deploy"') < legacy.index('"$stage/marty-deploy" --build-identity')
     assert "--skip-verification" not in source
 
 
@@ -547,6 +553,8 @@ def test_actual_bootstrap_certificate_policy_rejects_mismatch(field, value):
                        sourceRepositoryDigest="a" * 40, sourceRepositoryRef="refs/heads/main",
                        buildSignerURI=signer, runInvocationURI=invocation)
     command = ["jq", "-e", "--arg", "source", "a" * 40, "--arg", "signer", signer,
+               "--arg", "repository", "https://github.com/ElevenID/marty-ui",
+               "--arg", "repository_id", "1140864197",
                "--arg", "invocation", invocation, match[1]]
     def check():
         evidence = [{"verificationResult": {"signature": {"certificate": certificate}}}]
@@ -555,6 +563,112 @@ def test_actual_bootstrap_certificate_policy_rejects_mismatch(field, value):
     assert check() == 0
     certificate[field] = value
     assert check() != 0
+
+
+@pytest.mark.skipif(os.name == "nt" or not shutil.which("jq"),
+                    reason="requires Linux bootstrap tools and permissions")
+@pytest.mark.parametrize("repo,change,refusal", [
+    ("marty-ui", None, None),
+    ("application", None, None),
+    ("application", "platform-operator-inventory.json", "Platform inventory differs"),
+    ("application", "operator-product-inputs.json", "Application input receipt differs"),
+    ("application", "installer-admission.json", "Application admission differs"),
+    ("application", "installer-inventory.json", "Application inventory differs"),
+    ("application", "marty-deploy-linux-amd64", "Platform operator differs"),
+])
+def test_platform_release_executes_only_the_bound_operator(tmp_path, repo, change, refusal):
+    fixtures = tmp_path / "fixtures"
+    fixtures.mkdir()
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    origin = "https://github.com/ElevenID"
+    product_base = f"{repo}/releases/download"
+    platform_base = "platform/releases/download"
+    product_tag = "v1.2.3"
+    platform_tag = "v2.0.0"
+    operator = "marty-deploy-linux-amd64"
+    def asset(directory, name, data):
+        path = fixtures / directory / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data if isinstance(data, bytes) else json.dumps(data).encode())
+        return path, hashlib.sha256(path.read_bytes()).hexdigest()
+
+    product_source, platform_source = "a" * 40, "b" * 40
+    product_signer = f"ElevenID/{repo}"
+    product_inventory, product_inventory_sha = asset(
+        f"{product_base}/{product_tag}", "installer-inventory.json", {"source_sha": product_source}
+    )
+    product_admission, product_admission_sha = asset(
+        f"{product_base}/installer-admission-{product_tag}", "installer-admission.json",
+        dict(schema="elevenid.installer-admission/v1", repository=product_signer,
+             release_tag=product_tag, source_sha=product_source, status="accepted",
+             platform="linux/amd64", inventory_sha256=product_inventory_sha,
+             build_run_id=21, build_run_attempt=2, promotion_source_sha="c" * 40,
+             promotion_run_id=22, promotion_run_attempt=1),
+    )
+    receipt, receipt_sha = asset(
+        f"{platform_base}/{platform_tag}", "operator-product-inputs.json",
+        dict(schema="elevenid.operator-product-inputs/v1", producer_repository=product_signer,
+             release_tag=product_tag, source_sha=product_source, inventory_sha256=product_inventory_sha,
+             build_run_id=21, build_run_attempt=2),
+    )
+    operator_bytes = (
+        f'#!/bin/sh\n[ "$1" = --build-identity ] || exit 9\n'
+        f'echo operator-ran >&2\necho {platform_source}:{platform_tag}\n'
+    ).encode()
+    operator_path, operator_sha = asset(f"{platform_base}/{platform_tag}", operator, operator_bytes)
+    inventory, inventory_sha = asset(
+        f"{platform_base}/{platform_tag}", "platform-operator-inventory.json",
+        dict(schema="elevenid.platform-operator-inventory/v1", repository="ElevenID/platform",
+             platform="linux/amd64", source_sha=platform_source, release_tag=platform_tag,
+             build_run_id=11, build_run_attempt=1, product_inputs_sha256=receipt_sha,
+             operator=dict(name=operator, size=len(operator_bytes), sha256=operator_sha)),
+    )
+    asset(f"{platform_base}/installer-admission-{platform_tag}", "platform-installer-admission.json",
+          dict(schema="elevenid.platform-installer-admission/v1", repository="ElevenID/platform",
+               platform="linux/amd64", status="accepted", operator_inventory_sha256=inventory_sha,
+               product_admission_sha256=product_admission_sha, promotion_source_sha="d" * 40,
+               promotion_run_id=12, promotion_run_attempt=3))
+    if change:
+        changed = {path.name: path for path in (
+            product_inventory, product_admission, receipt, operator_path, inventory
+        )}[change]
+        changed.write_bytes(changed.read_bytes() + b"\n")
+
+    source = SCRIPT.read_text().split("    run_field() {", 1)[1]
+    run_field = "    run_field() {" + source.split("    verify() {", 1)[0]
+    selector = "    select_platform_release() {" + source.split("    select_platform_release() {", 1)[1].split(
+        '    if [ -n "$platform_version" ]; then', 1
+    )[0]
+    setup = f"""set -eu
+umask 077
+stage={shlex.quote(str(stage))}
+jq={shlex.quote(shutil.which("jq"))}
+platform_version={platform_tag}
+operator_asset={operator}
+fail() {{ echo "$*" >&2; exit 1; }}
+digest() {{ sha256sum "$1" | cut -d ' ' -f 1; }}
+fetch() {{ relative=${{1#{origin}/}}; cp {shlex.quote(str(fixtures))}/"$relative" "$2"; }}
+signed_download() {{ fetch "$@"; }}
+verify() {{ printf '%s %s %s %s %s\\n' "${{1##*/}}" "$2" "$3" "$4" "$5:$6"; }}
+"""
+    result = run(source=setup + run_field + selector + "select_platform_release\n")
+    if refusal:
+        assert result.returncode != 0 and refusal in result.stderr
+        assert "operator-ran" not in result.stderr
+        assert not (stage / "marty-deploy").exists()
+        return
+    assert result.returncode == 0, result.stderr
+    assert "operator-ran" in result.stderr
+    assert result.stdout.splitlines() == [
+        f"platform-installer-admission.json installer-promote.yml {'d' * 40} 12 3:ElevenID/platform",
+        f"platform-operator-inventory.json operator-release.yml {platform_source} 11 1:ElevenID/platform",
+        f"installer-admission.json installer-promote.yml {'c' * 40} 22 1:{product_signer}",
+        f"installer-inventory.json cd.yml {product_source} 21 2:{product_signer}",
+        f"{operator} operator-release.yml {platform_source} 11 1:ElevenID/platform",
+    ]
+    assert (stage / operator).stat().st_mode & 0o777 == 0o600
+    assert (stage / "marty-deploy").stat().st_mode & 0o777 == 0o700
 
 
 @pytest.mark.skipif(shutil.which("jq") is None, reason="requires jq for actual bootstrap JSON policy")
@@ -671,4 +785,5 @@ signed_download() { printf '%s\\n' "$1"; }
 '''+payload_line)
     assert result.returncode==0
     assert result.stdout.strip()=="https://github.com/ElevenID/marty-ui/releases/download/v1.2.3/marty-deploy-linux-amd64"
-    assert source.index('        recheck_channel_pointer\n') < source.index('    chmod 700 "$stage/marty-deploy"')
+    legacy = source.split("    select_channel() {", 1)[1]
+    assert legacy.index('        recheck_channel_pointer\n') < legacy.index('    chmod 700 "$stage/marty-deploy"')

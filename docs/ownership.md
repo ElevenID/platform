@@ -247,6 +247,21 @@ storage canary and managed application startup. It preserves Provisioning
 state for installed-journey qualification. The original installer and its
 historical release records continue through their existing entry point.
 
+Use the platform bootstrap's `--platform-release TAG` selector for an exact
+stable platform release with managed rootless defaults. The bootstrap reads
+the platform promotion from `installer-admission-TAG`, then verifies the
+platform operator, its application input receipt, and the exact application
+promotion named by the platform admission. The application receipt can name
+the historical `ElevenID/marty-ui` producer or its adopted
+`ElevenID/application` identity. Both the bootstrap and the native operator
+check the signed identities before native provisioning starts.
+
+`--check-compatibility --platform-release TAG` performs the release checks
+and reads Docker and Compose compatibility without creating an installation.
+A fresh installation prompts for confirmation or accepts explicit `--yes`.
+Promotion, published pair selection and the installed journeys still require
+qualification with the deployment owner before adopting the platform path.
+
 ## Shared identity crates
 
 The platform workspace builds `marty-managed-key-reference` and

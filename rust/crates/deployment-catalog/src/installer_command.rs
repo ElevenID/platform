@@ -348,7 +348,7 @@ fn candidate_test_options(args: &[String]) -> Result<Options> {
     }
     Ok(selected)
 }
-fn confirm(directory: &Path) -> Result<()> {
+pub(crate) fn confirm(directory: &Path) -> Result<()> {
     let mut tty=std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty")
         .map_err(|_| "installation confirmation requires a terminal; use --yes to accept the documented defaults")?;
     writeln!(

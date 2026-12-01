@@ -300,13 +300,28 @@ pub fn install_platform_rootless(args: &[String]) -> Result<()> {
     let [installation, docker, host, engine, inputs @ ..] = args else {
         return Err("platform installation requires its destination, rootless engine and exact release selection".into());
     };
+    let (inputs, assume_yes) = match inputs.split_last() {
+        Some((flag, required)) if flag == "--yes" => (required, true),
+        _ => (inputs, false),
+    };
     platform_release_retention::install_rootless(
         Path::new(installation),
         Path::new(docker),
         host,
         engine,
         inputs,
+        assume_yes,
     )
+}
+
+pub fn check_platform_rootless(args: &[String]) -> Result<()> {
+    let [docker, host, engine, inputs @ ..] = args else {
+        return Err(
+            "platform compatibility requires the rootless engine and exact release selection"
+                .into(),
+        );
+    };
+    platform_release_retention::check_rootless(Path::new(docker), host, engine, inputs)
 }
 
 #[derive(Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
