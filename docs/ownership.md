@@ -283,6 +283,22 @@ This source interface supplies a candidate installation for the acceptance
 observer. Admission still requires independently authenticated installed
 journey results from the staged and published acquisitions.
 
+The protected-main Publish immutable platform operator candidate workflow
+selects a successful operator build by its source, run and attempt. It
+authenticates the archived candidate against the selected application input
+receipt and operator inventory digests. It publishes those seven assets to
+the exact tag as an immutable prerelease, then re-downloads each asset
+anonymously and records its digest. A matching draft can resume after an
+interruption. A matching immutable release is verified again. Conflicting
+tags, drafts and assets require reconciliation before publication.
+
+The publisher uses `PLATFORM_RELEASE_POLICY_TOKEN` with platform repository
+Administration read access for the immutable-release policy lookup. GitHub
+Actions uses its repository token for release content. The archived
+publication receipt identifies the exact producer, release and assets for the
+deployment owner's published-phase acquisition. The installed-journey
+observer still acquires the candidate independently on the qualification host.
+
 ## Shared identity crates
 
 The platform workspace builds `marty-managed-key-reference` and
