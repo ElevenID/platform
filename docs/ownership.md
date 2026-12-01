@@ -228,8 +228,17 @@ bundle validation. Historical version 1 journals retain their existing format.
 The form
 `verify-platform-release --installed INSTALLATION TOOLS_DIR GH` reopens the
 installation under its journal lock and rechecks the prepared bundle and
-retained release against the journal. Runtime provisioning and maintenance
-require the next lifecycle integration step.
+retained release against the journal.
+
+The form `verify-platform-release --initialize-rootless INSTALLATION DOCKER
+HOST ENGINE` followed by the selection inputs also binds a rootless runtime
+on a fresh installation. It verifies the running platform executable against
+the signed operator, runs the existing Docker and Compose preflight, and
+retains the executable, runtime observation and creation receipt before the
+installation directory is published. The journal binds that evidence and
+reopening verifies it. This path ends at Verified before provisioning. A
+runtime consumer must recheck the bound engine and reserve the recorded
+loopback port before starting services.
 
 ## Shared identity crates
 

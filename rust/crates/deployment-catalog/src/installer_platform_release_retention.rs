@@ -2,25 +2,26 @@
 //! All bytes are verified in private staging before the directory is published.
 
 use super::{
-    check_platform_release, read_private_record, sidecar, CheckedPlatformRelease,
+    check_platform_release, operator_digest, read_private_record, sidecar, CheckedPlatformRelease,
     PlatformReleaseDigests, Result,
 };
 use crate::{
     installer_host_fs::{self as host_fs, RenameMode},
     installer_prepare, installer_release,
-    installer_runtime::private_parent,
-    installer_state::{Identity, InstallerState, LockedInspection},
+    installer_runtime::{private_parent, DockerObservation, DockerRunner},
+    installer_state::{Identity, InstallerState, LockedInspection, RuntimeBinding, RuntimeProfile},
 };
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::CString,
     fs::{DirBuilder, OpenOptions, Permissions},
     io::{self, Read, Write},
+    net::TcpListener,
     os::unix::{
         ffi::OsStrExt,
         fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     },
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 const SCHEMA: &str = "elevenid.retained-platform-installation-release/v1";
@@ -28,6 +29,8 @@ const RECORD: &str = "selection.json";
 const RETAINED: &str = "retained-release";
 const DOWNLOADS: &str = "downloads";
 const BUNDLE_VALIDATION: &str = "bundle-validation.json";
+const RUNTIME_PREFLIGHT: &str = "platform-runtime-preflight.json";
+const CREATION_RECEIPT: &str = crate::installer_creation_identity::RECEIPT;
 const OPERATOR: &str = "marty-deploy-linux-amd64";
 const OPERATOR_INVENTORY: &str = "platform-operator-inventory.json";
 const PRODUCT_INPUTS: &str = "operator-product-inputs.json";
@@ -297,44 +300,155 @@ fn reopen_with<T>(
 }
 
 pub(super) fn initialize(installation: &Path, args: &[String]) -> Result<()> {
-    initialize_with(installation, |retained, downloads| {
-        let (selection_digest, release) = retain_selection(retained, args)?;
-        let executor = tokio::runtime::Runtime::new()
-            .map_err(|_| "cannot start product preparation runtime")?;
-        let validated = executor.block_on(installer_prepare::prepare_platform_product(
-            &release.inventory,
-            &release.tools,
-            downloads,
-        ))?;
-        let bytes =
-            serde_json::to_vec(&validated).map_err(|_| "cannot encode bundle validation")?;
-        write_bundle_validation(downloads, &bytes)?;
-        Ok((
-            selection_digest,
-            release.product,
-            installer_release::sha256(&bytes),
-        ))
+    initialize_release(installation, args, |_| Ok(None))
+}
+
+pub(super) fn initialize_rootless(
+    installation: &Path,
+    docker: &Path,
+    host: &str,
+    engine: &str,
+    args: &[String],
+) -> Result<()> {
+    crate::installer_command::require_rootless_process()?;
+    let stage = Path::new(
+        args.get(1)
+            .ok_or("rootless initialization requires verifier staging")?,
+    );
+    if installation.starts_with(stage) || !cfg!(target_arch = "x86_64") {
+        return Err("rootless installation requires Linux amd64 and persistent storage outside verifier staging".into());
+    }
+    initialize_release(installation, args, |release| {
+        let executable = std::env::current_exe().map_err(|_| "cannot locate running installer")?;
+        if operator_digest(&executable)? != release.operator_sha256 {
+            return Err("running operator differs from signed platform selection".into());
+        }
+        let observed =
+            DockerRunner::new_for_profile(docker, host, engine, stage, RuntimeProfile::Rootless)?
+                .preflight()?;
+        crate::installer_compose::require_version(&observed.compose_version)?;
+        let port_reservation =
+            TcpListener::bind(("127.0.0.1", 0)).map_err(|_| "cannot select local OpenBao port")?;
+        let runtime = RuntimeBinding {
+            docker_host: host.into(),
+            engine_id: engine.into(),
+            openbao_port: port_reservation
+                .local_addr()
+                .map_err(|_| "cannot inspect local OpenBao port")?
+                .port(),
+            profile: RuntimeProfile::Rootless,
+        };
+        let evidence = encode_preflight(&runtime, docker, observed)?;
+        Ok(Some(PreparedRuntime {
+            runtime,
+            evidence,
+            executable,
+            executable_sha256: release.operator_sha256.clone(),
+            _port_reservation: port_reservation,
+        }))
     })
 }
 
-fn initialize_with(
+struct PreparedRuntime {
+    runtime: RuntimeBinding,
+    evidence: serde_json::Value,
+    executable: PathBuf,
+    executable_sha256: String,
+    _port_reservation: TcpListener,
+}
+
+fn encode_preflight(
+    runtime: &RuntimeBinding,
+    docker: &Path,
+    observed: DockerObservation,
+) -> Result<serde_json::Value> {
+    let docker = docker
+        .to_str()
+        .ok_or("Docker executable path is not UTF-8")?;
+    Ok(serde_json::json!({
+        "schema": "elevenid.platform-runtime-preflight/v1",
+        "runtime": runtime,
+        "docker_executable": docker,
+        "observation": observed,
+    }))
+}
+
+struct Initialization<T> {
+    selection_digest: String,
+    product: Identity,
+    runtime: Option<PreparedRuntime>,
+    payload: T,
+}
+
+fn initialize_release(
     installation: &Path,
-    prepare: impl FnOnce(&Path, &Path) -> Result<(String, Identity, String)>,
+    args: &[String],
+    preflight: impl FnOnce(&CheckedPlatformRelease) -> Result<Option<PreparedRuntime>>,
+) -> Result<()> {
+    initialize_with(
+        installation,
+        |retained| {
+            let (selection_digest, release) = retain_selection(retained, args)?;
+            Ok(Initialization {
+                selection_digest,
+                product: release.product.clone(),
+                runtime: preflight(&release)?,
+                payload: release,
+            })
+        },
+        |downloads, release| {
+            let executor = tokio::runtime::Runtime::new()
+                .map_err(|_| "cannot start product preparation runtime")?;
+            let validated = executor.block_on(installer_prepare::prepare_platform_product(
+                &release.inventory,
+                &release.tools,
+                downloads,
+            ))?;
+            let bytes =
+                serde_json::to_vec(&validated).map_err(|_| "cannot encode bundle validation")?;
+            write_bundle_validation(downloads, &bytes)?;
+            Ok(installer_release::sha256(&bytes))
+        },
+    )
+}
+
+fn initialize_with<T>(
+    installation: &Path,
+    select: impl FnOnce(&Path) -> Result<Initialization<T>>,
+    prepare: impl FnOnce(&Path, T) -> Result<String>,
 ) -> Result<()> {
     const REFUSED: &str = "cannot publish prepared installation";
     publish_directory(installation, |work| {
         let parent = work.parent().ok_or(REFUSED)?;
         let retained = parent.join(RETAINED);
-        let downloads = parent.join(DOWNLOADS);
-        DirBuilder::new()
-            .mode(0o700)
-            .create(&downloads)
-            .map_err(|_| REFUSED)?;
-        let (sha, product, validation_sha) = prepare(&retained, &downloads)?;
-        let mut state = InstallerState::create_platform_initialized(work, product, sha)?;
+        let selected = select(&retained)?;
+        let mut state = InstallerState::create_platform_initialized(
+            work,
+            selected.product,
+            selected.selection_digest,
+            selected
+                .runtime
+                .as_ref()
+                .map(|prepared| prepared.runtime.clone()),
+        )?;
         move_directory(&retained, &work.join(RETAINED))?;
-        move_directory(&downloads, &work.join(DOWNLOADS))?;
-        state.record_platform_bundle_validation(validation_sha)?;
+        state.create_private_directory(DOWNLOADS)?;
+        let preflight_digest = if let Some(runtime) = &selected.runtime {
+            state.create_private_directory("evidence")?;
+            state.persist_initial_creation_receipt(work)?;
+            state.persist_operator(&runtime.executable, &runtime.executable_sha256)?;
+            let creation = state.with_inspection(|view| view.read_evidence(CREATION_RECEIPT))?;
+            let mut evidence = runtime.evidence.clone();
+            evidence["creation_receipt_sha256"] = installer_release::sha256(&creation).into();
+            let evidence = serde_json::to_vec(&evidence)
+                .map_err(|_| "cannot encode platform runtime preflight")?;
+            state.write_evidence(RUNTIME_PREFLIGHT, &evidence)?;
+            Some(installer_release::sha256(&evidence))
+        } else {
+            None
+        };
+        let validation_sha = prepare(&work.join(DOWNLOADS), selected.payload)?;
+        state.record_platform_bundle_validation(validation_sha, preflight_digest)?;
         state.with_inspection(|view| view.require_path_binding(work))?;
         Ok(())
     })
@@ -356,9 +470,9 @@ fn write_bundle_validation(directory: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 pub(super) fn check_installation(installation: &Path, stage: &str, gh: &str) -> Result<()> {
-    check_installation_with(installation, |directory, digest, validation| {
+    check_installation_with(installation, |view, directory, digest| {
         let checked = reopen_with(directory, digest, stage, gh, check_platform_release)?;
-        if let Some(validation_digest) = validation {
+        if let Some(validation_digest) = view.journal().platform_bundle_validation_sha256() {
             let downloads = installation.join(DOWNLOADS);
             installer_prepare::verify_platform_payloads(
                 &checked.inventory,
@@ -374,13 +488,39 @@ pub(super) fn check_installation(installation: &Path, stage: &str, gh: &str) -> 
                 return Err("prepared application bundle differs from its journal binding".into());
             }
         }
+        verify_retained_runtime(view, installation, &checked.operator_sha256)?;
         Ok(checked.product)
     })
 }
 
+fn verify_retained_runtime(
+    view: &LockedInspection,
+    installation: &Path,
+    expected_operator_sha: &str,
+) -> Result<()> {
+    let journal = view.journal();
+    if let Some(expected) = journal.platform_runtime_preflight_sha256() {
+        let bytes = view.read_evidence(RUNTIME_PREFLIGHT)?;
+        let record = crate::installer_json::decode(&bytes)
+            .map_err(|_| "invalid retained runtime preflight")?;
+        let runtime = serde_json::to_value(journal.runtime().ok_or("platform runtime is absent")?)
+            .map_err(|_| "cannot encode bound runtime")?;
+        let creation = view.read_evidence(CREATION_RECEIPT)?;
+        if installer_release::sha256(&bytes) != expected
+            || record["schema"] != "elevenid.platform-runtime-preflight/v1"
+            || record["runtime"] != runtime
+            || record["creation_receipt_sha256"] != installer_release::sha256(&creation)
+            || operator_digest(&installation.join("marty-deploy"))? != expected_operator_sha
+        {
+            return Err("retained platform runtime or operator differs from its binding".into());
+        }
+    }
+    Ok(())
+}
+
 fn check_installation_with(
     installation: &Path,
-    reopen: impl FnOnce(&Path, &str, Option<&str>) -> Result<Identity>,
+    reopen: impl FnOnce(&LockedInspection, &Path, &str) -> Result<Identity>,
 ) -> Result<()> {
     let view = LockedInspection::open(installation)?;
     view.require_path_binding(installation)?;
@@ -388,11 +528,7 @@ fn check_installation_with(
     let digest = journal
         .platform_selection_sha256()
         .ok_or("installation has no retained platform release binding")?;
-    let product = reopen(
-        &installation.join(RETAINED),
-        digest,
-        journal.platform_bundle_validation_sha256(),
-    )?;
+    let product = reopen(&view, &installation.join(RETAINED), digest)?;
     if &product != journal.identity() {
         return Err("retained product identity differs from the installation journal".into());
     }
@@ -524,15 +660,31 @@ mod tests {
         let owner = private_directory();
         let installation = owner.path().join("installation");
         let old = owner.path().join("historical");
-        assert!(initialize_with(&installation, |_, _| Err("verification failed".into())).is_err());
+        assert!(initialize_with::<()>(
+            &installation,
+            |_| Err("verification failed".into()),
+            |_, _| { panic!("unverified release must never prepare a bundle") }
+        )
+        .is_err());
         assert!(!installation.exists());
         let validation_digest = installer_release::sha256(b"fixture validation");
-        initialize_with(&installation, |directory, downloads| {
-            assert!(!installation.exists());
-            let (sha, product) = publish(directory, |_| Ok((fixture(), product())))?;
-            write_bundle_validation(downloads, b"fixture validation")?;
-            Ok((sha, product, validation_digest.clone()))
-        })
+        initialize_with(
+            &installation,
+            |directory| {
+                assert!(!installation.exists());
+                let (sha, product) = publish(directory, |_| Ok((fixture(), product())))?;
+                Ok(Initialization {
+                    selection_digest: sha,
+                    product,
+                    runtime: None,
+                    payload: (),
+                })
+            },
+            |downloads, ()| {
+                write_bundle_validation(downloads, b"fixture validation")?;
+                Ok(validation_digest.clone())
+            },
+        )
         .unwrap();
         let expected =
             installer_release::sha256(&fs::read(installation.join(RETAINED).join(RECORD)).unwrap());
@@ -551,10 +703,13 @@ mod tests {
         }
         assert!(InstallerState::resume(&installation, &product()).is_err());
         assert!(LockedMaintenance::open(&installation).is_err());
-        check_installation_with(&installation, |directory, digest, validation| {
+        check_installation_with(&installation, |view, directory, digest| {
             assert_eq!(directory, installation.join(RETAINED));
             assert_eq!(digest, &expected);
-            assert_eq!(validation, Some(validation_digest.as_str()));
+            assert_eq!(
+                view.journal().platform_bundle_validation_sha256(),
+                Some(validation_digest.as_str())
+            );
             read_selection(directory, digest)?;
             Ok(product())
         })
@@ -592,5 +747,82 @@ mod tests {
             .remove("platform_selection_sha256");
         fs::write(journal_file, serde_json::to_vec(&record).unwrap()).unwrap();
         assert!(LockedInspection::open(&installation).is_err());
+    }
+
+    #[test]
+    fn rootless_preflight_operator_and_creation_receipt_survive_atomic_publication() {
+        let uid = unsafe { libc::geteuid() };
+        if uid == 0 {
+            return;
+        }
+        let owner = private_directory();
+        let installation = owner.path().join("installation");
+        let executable = owner.path().join("trusted-operator");
+        let operator = b"verified fixture operator bytes";
+        OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o700)
+            .open(&executable)
+            .unwrap()
+            .write_all(operator)
+            .unwrap();
+        let digest = installer_release::sha256(operator);
+        let port = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let runtime = RuntimeBinding {
+            docker_host: format!("unix:///run/user/{uid}/docker.sock"),
+            engine_id: "engine-test-123".into(),
+            openbao_port: port.local_addr().unwrap().port(),
+            profile: RuntimeProfile::Rootless,
+        };
+        let evidence = encode_preflight(
+            &runtime,
+            Path::new("/usr/bin/docker"),
+            DockerObservation {
+                engine_id: runtime.engine_id.clone(),
+                os: "linux".into(),
+                architecture: "amd64".into(),
+                server_version: "29.1.1".into(),
+                compose_version: crate::installer_compose::COMPOSE_VERSION.into(),
+            },
+        )
+        .unwrap();
+        initialize_with(
+            &installation,
+            |directory| {
+                let (selection_digest, product) =
+                    publish(directory, |_| Ok((fixture(), product())))?;
+                Ok(Initialization {
+                    selection_digest,
+                    product,
+                    payload: (),
+                    runtime: Some(PreparedRuntime {
+                        runtime: runtime.clone(),
+                        evidence,
+                        executable,
+                        executable_sha256: digest.clone(),
+                        _port_reservation: port,
+                    }),
+                })
+            },
+            |downloads, ()| {
+                write_bundle_validation(downloads, b"fixture validation")?;
+                Ok(installer_release::sha256(b"fixture validation"))
+            },
+        )
+        .unwrap();
+        let view = LockedInspection::open(&installation).unwrap();
+        assert_eq!(view.journal().runtime(), Some(&runtime));
+        verify_retained_runtime(&view, &installation, &digest).unwrap();
+        let installed_operator = installation.join("marty-deploy");
+        fs::write(&installed_operator, b"changed executable").unwrap();
+        assert!(verify_retained_runtime(&view, &installation, &digest).is_err());
+        fs::write(&installed_operator, operator).unwrap();
+        fs::write(
+            installation.join("evidence").join(CREATION_RECEIPT),
+            b"changed receipt",
+        )
+        .unwrap();
+        assert!(verify_retained_runtime(&view, &installation, &digest).is_err());
     }
 }

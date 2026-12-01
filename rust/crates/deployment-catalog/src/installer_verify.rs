@@ -150,6 +150,7 @@ struct VerifiedPlatformCandidate {
     product: release::Inventory,
     product_inventory_bytes: Vec<u8>,
     operator_inventory_bytes: Vec<u8>,
+    operator_sha256: String,
 }
 
 fn verify_platform_candidate(args: &[String]) -> Result<VerifiedPlatformCandidate> {
@@ -231,6 +232,7 @@ fn verify_platform_candidate(args: &[String]) -> Result<VerifiedPlatformCandidat
         product,
         product_inventory_bytes,
         operator_inventory_bytes: bytes,
+        operator_sha256: record.operator.sha256,
     })
 }
 
@@ -250,6 +252,17 @@ pub fn verify_platform_release(args: &[String]) -> Result<()> {
         }
         [mode, installation, inputs @ ..] if mode == "--initialize" => {
             platform_release_retention::initialize(Path::new(installation), inputs)
+        }
+        [mode, installation, docker, host, engine, inputs @ ..]
+            if mode == "--initialize-rootless" =>
+        {
+            platform_release_retention::initialize_rootless(
+                Path::new(installation),
+                Path::new(docker),
+                host,
+                engine,
+                inputs,
+            )
         }
         [mode, directory, digest, stage, gh] if mode == "--retained" => {
             platform_release_retention::reopen(Path::new(directory), digest, stage, gh)
@@ -275,6 +288,7 @@ struct CheckedPlatformRelease {
     product: crate::installer_state::Identity,
     inventory: release::Inventory,
     tools: VerificationTools,
+    operator_sha256: String,
 }
 
 fn check_platform_release(
@@ -349,6 +363,7 @@ fn check_platform_release(
             },
             inventory: candidate.product,
             tools: candidate.tools,
+            operator_sha256: candidate.operator_sha256,
         },
     ))
 }

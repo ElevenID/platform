@@ -282,6 +282,8 @@ pub struct Journal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     platform_bundle_validation_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    platform_runtime_preflight_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     hosting_selection_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hosting_addon_sha256: Option<String>,
@@ -327,6 +329,9 @@ impl Journal {
     pub(crate) fn platform_bundle_validation_sha256(&self) -> Option<&str> {
         self.platform_bundle_validation_sha256.as_deref()
     }
+    pub(crate) fn platform_runtime_preflight_sha256(&self) -> Option<&str> {
+        self.platform_runtime_preflight_sha256.as_deref()
+    }
     pub fn hosting_selection_sha256(&self) -> Option<&str> {
         self.hosting_selection_sha256.as_deref()
     }
@@ -357,7 +362,13 @@ impl Journal {
                 !matches!(
                     (self.phase, self.platform_bundle_validation_sha256.is_some()),
                     (Phase::Initialized, false) | (Phase::Verified, true)
-                ) || self.runtime.is_some()
+                ) || self
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|runtime| runtime.profile != RuntimeProfile::Rootless)
+                    || (self.phase == Phase::Verified
+                        && self.runtime.is_some()
+                            != self.platform_runtime_preflight_sha256.is_some())
                     || !matches!(self.scope, ExecutionScope::Unclassified)
                     || value.len() != 64
                     || !value
@@ -379,6 +390,21 @@ impl Journal {
             })
         {
             return Err("invalid platform bundle validation binding".into());
+        }
+        if self
+            .platform_runtime_preflight_sha256
+            .as_ref()
+            .is_some_and(|digest| {
+                self.platform_selection_sha256.is_none()
+                    || self.phase != Phase::Verified
+                    || self.runtime.is_none()
+                    || digest.len() != 64
+                    || !digest
+                        .bytes()
+                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+            })
+        {
+            return Err("invalid platform runtime preflight binding".into());
         }
         if self.feature_profile_sha256.as_ref().is_some_and(|value| {
             self.phase == Phase::Initialized
@@ -2565,11 +2591,12 @@ impl InstallerState {
         path: &Path,
         identity: Identity,
         selection_sha256: String,
+        runtime: Option<RuntimeBinding>,
     ) -> Result<Self> {
         Self::create_internal(
             path,
             identity,
-            None,
+            runtime,
             ExecutionScope::Unclassified,
             uuid::Uuid::new_v4(),
             Some(selection_sha256),
@@ -2709,6 +2736,7 @@ impl InstallerState {
             scope,
             platform_selection_sha256,
             platform_bundle_validation_sha256: None,
+            platform_runtime_preflight_sha256: None,
             hosting_selection_sha256: None,
             hosting_addon_sha256: None,
             application_settings_sha256: None,
@@ -2859,7 +2887,11 @@ impl InstallerState {
     }
 
     /// Commit validated, signed product bytes before any provisioning runtime is attached.
-    pub(crate) fn record_platform_bundle_validation(&mut self, digest: String) -> Result<()> {
+    pub(crate) fn record_platform_bundle_validation(
+        &mut self,
+        digest: String,
+        preflight_digest: Option<String>,
+    ) -> Result<()> {
         if self.poisoned
             || read(&self.directory)? != self.journal
             || self.journal.platform_selection_sha256().is_none()
@@ -2871,6 +2903,7 @@ impl InstallerState {
         journal.phase = Phase::Verified;
         journal.revision += 1;
         journal.platform_bundle_validation_sha256 = Some(digest);
+        journal.platform_runtime_preflight_sha256 = preflight_digest;
         journal.validate()?;
         self.persist(&journal)?;
         self.journal = journal;
