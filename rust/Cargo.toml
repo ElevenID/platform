@@ -6,6 +6,7 @@ members = [
     "crates/passport-tenant-config",
     "crates/selfhost-bundle",
     "crates/selfhost-identity",
+    "crates/signing-grant-config",
 ]
 exclude = ["vendor/instant-acme"]
 resolver = "2"

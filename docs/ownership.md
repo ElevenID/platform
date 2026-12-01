@@ -180,3 +180,15 @@ The application owns request authentication, principal construction, and the
 opt-in internal service credential. Before removing its local decoder, qualify
 the pinned platform dependency in the application and the operator's settings
 validation.
+
+## AWS signing grant configuration
+
+The installer and signing service share the deployment schema, canonical
+signing origins, immutable regional KMS key validation, and bounded file
+reader. The platform crate uses the application's pinned MMF validator with
+AWS SDK support disabled. The crate parses configuration without making AWS
+requests.
+
+The application continues to own grant route authorization, minting,
+verification, and replay handling. Pinned dependency adoption qualifies both
+the operator's foundation validation and the service authority selection.
