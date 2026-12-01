@@ -64,6 +64,10 @@ access to the named public workflow artifacts. The local installer verifier
 requires absolute paths to independently authenticated `gh` and, when used,
 `cosign` executables.
 
+## Installer trial diagnostics
+
+Run `python3 scripts/installer_resource_probe.py --help` for the bounded Linux resource sampler. Its records describe host observations during an engineering trial. The deployment controller owns trial acceptance.
+
 ## Development
 
 Python 3.11 or newer is required. Run the independent checks from this checkout:
