@@ -2881,7 +2881,10 @@ impl InstallerState {
         if self.journal.platform_selection_sha256().is_some()
             && (next != Phase::Provisioning
                 || self.journal.platform_runtime_preflight_sha256().is_none()
-                || self.creation.is_none())
+                || self.creation.is_some()
+                || self.credential_creation.is_none()
+                || self.application_creation.is_none()
+                || self.openbao_creation.is_none())
         {
             return Err("platform provisioning requires fresh verified runtime custody".into());
         }
