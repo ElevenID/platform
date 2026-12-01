@@ -242,15 +242,16 @@ main() (
         # curlrc is disabled; restrict both the initial and redirected protocols.
         if download_status=$(curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
             --connect-timeout 20 --max-time 600 --retry 2 --max-filesize "$3" \
-            --write-out '%{http_code}' --output "$2" "$1"); then
+            --header "Accept: ${4:-*/*}" --write-out '%{http_code}' --output "$2" "$1"); then
             :
         else
             case "$download_status" in
                 404)
                     case "$1" in
-                        https://raw.githubusercontent.com/ElevenID/marty-ui/installer-channel/*)
+                        https://api.github.com/repositories/1140864197/contents/*.json\?ref=installer-channel)
                             fail 'No public installer channel is available for this selection. An explicitly published nightly may be tested with --candidate-test TAG; normal installation still requires signed admission' ;;
-                        https://github.com/ElevenID/marty-ui/releases/download/installer-admission-*/*)
+                        https://github.com/ElevenID/marty-ui/releases/download/installer-admission-*/*|\
+                        https://github.com/ElevenID/application/releases/download/installer-admission-*/*)
                             fail 'No public signed installer admission is available for this version. --version requires accepted admission; --candidate-test NIGHTLY_TAG is a separate unqualified test path' ;;
                         *) fail 'Required public release asset is unavailable (HTTP 404); check the exact published release tag and its required assets' ;;
                     esac ;;
@@ -457,10 +458,11 @@ main() (
         return
     fi
     # The unsigned pointer locates immutable metadata; it grants no authority.
-    # Publishers compare-and-swap one branch commit, never replace release assets.
+    # Resolve the branch by numeric repository ID so the historical pointer
+    # survives a repository rename. Signed records still name their producer.
     select_channel() {
-        pointer_url="https://raw.githubusercontent.com/$repo/installer-channel/$channel.json"
-        fetch "$pointer_url" "$stage/channel-pointer.json" 65536
+        pointer_url="https://api.github.com/repositories/1140864197/contents/$channel.json?ref=installer-channel"
+        fetch "$pointer_url" "$stage/channel-pointer.json" 65536 application/vnd.github.raw+json
         "$jq" -e --arg channel "$channel" '
             type == "object" and keys == ["channel","generation","record_sha256","repository","schema"]
             and .schema == "elevenid.installer-channel-pointer/v1"
@@ -474,7 +476,7 @@ main() (
         [ "$("$jq" -er '.generation | tostring' "$stage/channel.json")" = "$generation" ] || fail 'Channel generation differs from pointer'
     }
     recheck_channel_pointer() {
-        fetch "$pointer_url" "$stage/channel-pointer-recheck.json" 65536
+        fetch "$pointer_url" "$stage/channel-pointer-recheck.json" 65536 application/vnd.github.raw+json
         [ "$(digest "$stage/channel-pointer.json")" = "$(digest "$stage/channel-pointer-recheck.json")" ] || fail 'Channel changed during download; retry the original command'
     }
     if [ -z "$version" ]; then
