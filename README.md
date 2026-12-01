@@ -8,7 +8,7 @@ from [ElevenID/marty-ui](https://github.com/ElevenID/marty-ui).
 
 **The trusted release producer and download URLs still belong to
 `ElevenID/marty-ui`.** The bootstrap is byte-for-byte identical to source commit
-[`9e098423`](https://github.com/ElevenID/marty-ui/commit/9e098423b5d98bc1bb50147f6cf1412973256144).
+[`c31f35aa`](https://github.com/ElevenID/marty-ui/commit/c31f35aa3cef6c3665d3bc22576520fa8aeca6d3).
 Its repository identity, signing workflows, pinned verifier binaries, release
 admission checks and immutable artifact digests are preserved. Moving this
 consumer does not change who is allowed to sign or publish a release.
