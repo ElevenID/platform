@@ -54,6 +54,40 @@ def test_exact_verifier_arguments_and_optional_blob_signature(candidate):
                         "--certificate-oidc-issuer", verifier.ISSUER]
 
 
+def test_renamed_producer_requires_exact_certificate_name_and_retained_id(candidate):
+    paths, args, result, cert = candidate
+    renamed = "ElevenID/application"
+    calls = []
+
+    def run(argv):
+        calls.append(argv)
+        return json.dumps(result)
+
+    def verify(repository):
+        verifier.verify_subject(paths["subject"], paths["bundle"], **args, runner=run,
+                                producer_repository=repository, cosign=paths["cosign"],
+                                signature_bundle=paths["signature_bundle"])
+
+    with pytest.raises(ValueError, match="identity"):
+        verify(renamed)
+    calls.clear()
+    for field in ("sourceRepositoryURI", "runInvocationURI", "buildSignerURI"):
+        cert[field] = cert[field].replace("ElevenID/marty-ui", renamed)
+    verify(renamed)
+    assert calls[0][calls[0].index("--repo") + 1] == renamed
+    assert calls[0][calls[0].index("--signer-workflow") + 1] == f"{renamed}/{args['workflow']}"
+    assert f"https://github.com/{renamed}/{args['workflow']}@refs/heads/main" in calls[1]
+    with pytest.raises(ValueError, match="identity"):
+        verify(verifier.REPOSITORY)
+    cert["sourceRepositoryIdentifier"] = "1140864198"
+    with pytest.raises(ValueError, match="identity"):
+        verify(renamed)
+    calls.clear()
+    with pytest.raises(ValueError, match="identity"):
+        verify("OtherOrg/application")
+    assert calls == []
+
+
 @pytest.mark.parametrize("field", ["issuer", "runnerEnvironment", "sourceRepositoryURI",
                                   "sourceRepositoryIdentifier", "sourceRepositoryDigest",
                                   "sourceRepositoryRef", "runInvocationURI", "buildSignerURI"])

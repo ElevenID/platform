@@ -135,6 +135,21 @@ archive, along with the Windows staging copies. Windows C: reported
 Host installation, image execution, upgrade and rollback remain subject to
 runtime qualification.
 
+### Stable installer signer during the application rename
+
+The installer verifier can select the expected original signer repository from
+an independently reviewed release record. Use `--producer-repository` with the
+stable installer verifier. The default is `ElevenID/marty-ui`; the only other
+accepted value is `ElevenID/application`. The inventory, workflow URI, run
+invocation and certificate must match the selected name. Both names require
+repository ID `1140864197` in the attested certificate. This changes the
+verifier interface. The current bootstrap still selects the original signer.
+
+The retained v1.1.292 files passed the updated verifier with their original
+signer. Selecting `ElevenID/application` for those same files refused the
+inventory before subject verification. A release produced under the future
+name still needs signed release qualification.
+
 ## Independent server and console composition
 
 The platform renderer inherits the server and console composition logic from

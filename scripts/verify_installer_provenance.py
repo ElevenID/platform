@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Callable
 
 REPOSITORY = "ElevenID/marty-ui"
+PRODUCER_REPOSITORIES = (REPOSITORY, "ElevenID/application")
 REPOSITORY_ID = "1140864197"
 ISSUER = "https://token.actions.githubusercontent.com"
 REF = "refs/heads/main"
@@ -61,7 +62,8 @@ def local_file(path: Path, *, maximum: int | None = None, private: bool = False)
 
 
 def verified_certificate(output: str, *, workflow: str, source_sha: str,
-                         run_id: int, run_attempt: int) -> None:
+                         run_id: int, run_attempt: int,
+                         producer_repository: str = REPOSITORY) -> None:
     def pairs(items):
         result = {}
         for key, value in items:
@@ -70,6 +72,8 @@ def verified_certificate(output: str, *, workflow: str, source_sha: str,
             result[key] = value
         return result
 
+    if producer_repository not in PRODUCER_REPOSITORIES:
+        raise ValueError("invalid expected installer repository")
     if not isinstance(output, str) or len(output) > MAX_OUTPUT:
         raise ValueError("invalid verifier output")
     try:
@@ -82,18 +86,18 @@ def verified_certificate(output: str, *, workflow: str, source_sha: str,
         certificate = item["verificationResult"]["signature"]["certificate"]
         expected = {
             "issuer": ISSUER,
-            "runInvocationURI": f"https://github.com/{REPOSITORY}/actions/runs/{run_id}/attempts/{run_attempt}",
+            "runInvocationURI": f"https://github.com/{producer_repository}/actions/runs/{run_id}/attempts/{run_attempt}",
             "runnerEnvironment": "github-hosted",
-            "sourceRepositoryURI": f"https://github.com/{REPOSITORY}",
+            "sourceRepositoryURI": f"https://github.com/{producer_repository}",
             "sourceRepositoryDigest": source_sha,
             "sourceRepositoryRef": REF,
             "sourceRepositoryIdentifier": REPOSITORY_ID,
-            "buildSignerURI": f"https://github.com/{REPOSITORY}/{workflow}@{REF}",
+            "buildSignerURI": f"https://github.com/{producer_repository}/{workflow}@{REF}",
         }
         if not isinstance(certificate, dict) or any(certificate.get(k) != v for k, v in expected.items()):
             raise ValueError("certificate identity differs")
         # Reject inconsistent legacy fields when a verifier includes both sets.
-        for key, value in {"githubWorkflowRepository": REPOSITORY,
+        for key, value in {"githubWorkflowRepository": producer_repository,
                            "githubWorkflowSHA": source_sha, "githubWorkflowRef": REF}.items():
             if key in certificate and certificate[key] != value:
                 raise ValueError("legacy certificate identity differs")
@@ -104,13 +108,15 @@ def verified_certificate(output: str, *, workflow: str, source_sha: str,
 def verify_subject(subject: Path, bundle: Path, *, gh: Path, workflow: str,
                    source_sha: str, run_id: int, run_attempt: int,
                    cosign: Path | None = None, signature_bundle: Path | None = None,
-                   runner: Run = command) -> None:
+                   runner: Run = command, producer_repository: str = REPOSITORY) -> None:
     """Authenticate exact subject bytes and producer invocation; no subject execution.
 
     Supply cosign and signature_bundle together for separately signed payloads.
     The gh bundle must be the local SLSA bundle, not a URL or API lookup.
+    Select producer_repository from independent release metadata, never from the bundle.
     """
-    if (not isinstance(source_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", source_sha)
+    if (producer_repository not in PRODUCER_REPOSITORIES
+            or not isinstance(source_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", source_sha)
             or not isinstance(workflow, str)
             or not re.fullmatch(r"\.github/workflows/[A-Za-z0-9_-]+\.ya?ml", workflow)
             or type(run_id) is not int or run_id <= 0
@@ -122,15 +128,15 @@ def verify_subject(subject: Path, bundle: Path, *, gh: Path, workflow: str,
         local_file(path, private=True, maximum=4 * 1024 * 1024 if path == bundle else None)
     local_file(gh)
     output = runner([str(gh), "attestation", "verify", str(subject), "--bundle", str(bundle),
-                     "--repo", REPOSITORY, "--signer-workflow", f"{REPOSITORY}/{workflow}",
+                     "--repo", producer_repository, "--signer-workflow", f"{producer_repository}/{workflow}",
                      "--source-ref", REF, "--source-digest", source_sha,
                      "--deny-self-hosted-runners", "--predicate-type",
                      "https://slsa.dev/provenance/v1", "--format", "json"])
     verified_certificate(output, workflow=workflow, source_sha=source_sha,
-                         run_id=run_id, run_attempt=run_attempt)
+                         run_id=run_id, run_attempt=run_attempt, producer_repository=producer_repository)
     if cosign is not None and signature_bundle is not None:
         local_file(cosign)
         local_file(signature_bundle, private=True, maximum=4 * 1024 * 1024)
         runner([str(cosign), "verify-blob", str(subject), "--bundle", str(signature_bundle),
-                "--certificate-identity", f"https://github.com/{REPOSITORY}/{workflow}@{REF}",
+                "--certificate-identity", f"https://github.com/{producer_repository}/{workflow}@{REF}",
                 "--certificate-oidc-issuer", ISSUER])
