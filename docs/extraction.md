@@ -158,3 +158,26 @@ local comparison using synthetic image receipts. The platform and application
 renderers wrote byte-identical Compose JSON for the 27-service server with its
 packaged runtime mounts and the single-service console. The pinned standalone
 Compose 5.4.0 accepted both outputs in config-only mode.
+
+### Retained server runtime layouts
+
+Use `--build-plan <verified-package>/build-plan.json` with
+`--runtime-dir <verified-package>/runtime` to bind the bind-mount inputs to
+the selected package. The renderer checks the plan digest and source identity,
+the exact layout and the SHA-256 of each staged file. The accepted v1 layouts
+match producer sources `c049998a` (27 files), `9e098423` (36 files), and
+`c31f35aa` (38 files). All three use the same mount map. The archive verifier
+accepts all three counts and continues to verify the frozen plan and inventory.
+
+An offline recovery rehearsal used the original authenticated
+[server package](https://github.com/ElevenID/marty-ui/actions/runs/40442951077/attempts/1)
+and [console package](https://github.com/ElevenID/marty-ui/actions/runs/40442957415/attempts/1)
+from `c049998a`. Both downloaded archives matched their authenticated report
+digests and passed payload verification. The historical Compose base was
+normalized without the retired Canvas worker and with synthetic external
+infrastructure image pins. Its OpenBao endpoint was external. The 27-service
+server output matched the historical renderer byte for byte, including the
+three package image pins it uses. The console preserved its single signed
+image pin and differed only by the current `UI_ENABLED_SECTIONS` setting.
+Standalone Compose 5.4.0 accepted both outputs in config-only mode. Installation,
+server-console compatibility and recovery qualification require runtime evidence.
