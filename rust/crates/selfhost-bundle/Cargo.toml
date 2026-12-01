@@ -33,7 +33,8 @@ name = "check-selfhost-secret-closure"
 path = "src/secret_closure_main.rs"
 
 [features]
-product-integration = []
+acceptance-support = []
+product-integration = ["acceptance-support"]
 
 [[test]]
 name = "executable_bundle"

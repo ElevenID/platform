@@ -7,8 +7,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 EXECUTABLE = "rust/crates/selfhost-bundle/tests/executable_bundle.rs"
-SHARED = "rust/crates/selfhost-bundle/tests/support/extracted_bundle.rs"
-ADAPTER = "rust/crates/selfhost-bundle/tests/support/resolved_selfhost_runtime.rs"
+SHARED = "rust/crates/selfhost-bundle/src/acceptance/extracted_bundle.rs"
+ADAPTER = "rust/crates/selfhost-bundle/src/acceptance/resolved_selfhost_runtime.rs"
 NAME = (
     "actual_cli_packages_and_renders_extracted_bundle_with_contained_asset_references"
 )
@@ -33,10 +33,8 @@ def assert_connected(reader):
     attributes, body = matches[0]
     assert attributes.strip() == "#[test]"
     assert "return" not in body
-    assert (
-        '#[path = "support/resolved_selfhost_runtime.rs"]\nmod resolved_selfhost_runtime;'
-        in source
-    )
+    assert "use marty_selfhost_bundle::acceptance::{" in source
+    assert "resolved_selfhost_runtime," in source
     assert body.count("resolved_selfhost_runtime::qualify(&repo, &extracted);") == 1
     assert body.index("ExtractedBundle::create(&repo, command())") < body.index(
         "resolved_selfhost_runtime::qualify"
@@ -46,7 +44,7 @@ def assert_connected(reader):
     assert "assert_contained_references(&extracted, &rendered)" in shared
     adapter = reader(ADAPTER)
     for required in [
-        "marty_selfhost_bundle::process::compose",
+        "crate::process::compose",
         "ClosedSelfhostModel::from_rendered(&expected, actual, &secret_directory)",
         "negative_controls(model, &expected, secret_directory, &endpoints)",
         "let prepared = prepare(repo, extracted)",
@@ -99,10 +97,10 @@ def test_disconnected_or_weakened_runtime_model_gate_refuses(fault):
                     "resolved_selfhost_runtime::qualify(&repo, &extracted);", ""
                 )
             if fault == "module":
-                return source.replace("mod resolved_selfhost_runtime;", "")
+                return source.replace("resolved_selfhost_runtime,", "")
         if name == ADAPTER:
             for key, original in {
-                "fake-render": "marty_selfhost_bundle::process::compose",
+                "fake-render": "crate::process::compose",
                 "no-negatives": "negative_controls(model, &expected, secret_directory, &endpoints)",
                 "no-source": '"docker-compose.selfhost.prod.yml", "docker-compose.selfhost.bundle.override.yml"',
                 "no-extracted": '&["docker-compose.yml"]',

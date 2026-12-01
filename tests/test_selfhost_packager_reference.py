@@ -10,7 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACT = ROOT / "contracts/selfhost-bundle-python-reference.json"
 SOURCE = "rust/crates/selfhost-bundle/tests/executable_bundle.rs"
-SHARED = "rust/crates/selfhost-bundle/tests/support/extracted_bundle.rs"
+SHARED = "rust/crates/selfhost-bundle/src/acceptance/extracted_bundle.rs"
 NAME = (
     "actual_cli_packages_and_renders_extracted_bundle_with_contained_asset_references"
 )
@@ -135,9 +135,8 @@ def assert_connections(read):
     attrs, body = matches[0]
     assert attrs.strip() == "#[test]"
     assert "package-selfhost-bundle" in executable
-    assert (
-        '#[path = "support/extracted_bundle.rs"]\nmod extracted_bundle;' in executable
-    )
+    assert "use marty_selfhost_bundle::acceptance::{" in executable
+    assert "extracted_bundle::{ self," in " ".join(executable.split())
     assert body.count("ExtractedBundle::create(&repo, command())") == 1
     assert "fixture.verify_unchanged()" in body
     assert "assert_operator_bind_paths(&repo, &extracted)" in body
@@ -145,7 +144,7 @@ def assert_connections(read):
     assert "inventory(&self.extracted), self.verified_inventory" in helper
     assert "inventory(&self.output), self.verified_inventory" in helper
     prepared = read(
-        "rust/crates/selfhost-bundle/tests/support/resolved_selfhost_runtime.rs"
+        "rust/crates/selfhost-bundle/src/acceptance/resolved_selfhost_runtime.rs"
     )
     for shared, module, name in [
         (helper, "extracted_bundle", "jointly_mutated_verified_bundle_is_refused"),
@@ -160,12 +159,12 @@ def assert_connections(read):
             "prepared_inputs_survive_child_unwind_until_parent_removes_scratch",
         ),
     ]:
-        assert f"pub(super) fn assert_{name}()" in shared
+        assert f"pub fn assert_{name}()" in shared
         assert f"#[test]\nfn {name}()" in executable
         assert f"{module}::assert_{name}();" in executable
         assert f"#[test]\nfn {name}()" not in shared
-    shared = helper.split("pub(super) fn create", 1)[1].split(
-        "pub(super) fn directory", 1
+    shared = helper.split("pub fn create", 1)[1].split(
+        "pub fn directory", 1
     )[0]
     for required in [
         "ZipArchive::new",
@@ -187,6 +186,7 @@ def assert_connections(read):
     workflow = read(".github/workflows/ci.yml")
     assert "-p marty-selfhost-bundle --features product-integration" in workflow
     crate = read("rust/crates/selfhost-bundle/Cargo.toml")
+    assert 'product-integration = ["acceptance-support"]' in crate
     assert 'name = "executable_bundle"\nrequired-features = ["product-integration"]' in crate
 
 
@@ -231,7 +231,7 @@ def test_disabled_or_shallow_bundle_gate_is_rejected(fault):
                     "ExtractedBundle::create(&repo, command())", "absent()"
                 )
             if fault == "shared-module":
-                return source.replace("mod extracted_bundle;", "")
+                return source.replace("extracted_bundle::{", "absent::{")
             if fault == "no-operator-binds":
                 return source.replace(
                     "assert_operator_bind_paths(&repo, &extracted)",
