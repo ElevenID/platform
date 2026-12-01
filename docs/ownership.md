@@ -167,3 +167,16 @@ Both use the platform lockfile, with the application's URL and UUID versions.
 Application signing-keys and the Passport keyless edge still depend on their
 local crate paths. A pinned dependency adoption must qualify those callers
 alongside the operator before their local copies can be retired.
+
+## Passport tenant keyring configuration
+
+The installer and Passport service share one decoder for the deployed
+organization-to-key JSON object. The decoder uses the same pinned MMF
+constant-time comparison, rejects duplicate organizations and secrets, and
+redacts secret values from debug output. Its behavior comes from the
+[application keyring](https://github.com/ElevenID/marty-ui/blob/c31f35aa3cef6c3665d3bc22576520fa8aeca6d3/rust/crates/passport-auth/src/lib.rs).
+
+The application owns request authentication, principal construction, and the
+opt-in internal service credential. Before removing its local decoder, qualify
+the pinned platform dependency in the application and the operator's settings
+validation.

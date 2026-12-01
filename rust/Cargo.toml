@@ -3,6 +3,7 @@ members = [
     "crates/acme-client",
     "crates/managed-key-reference",
     "crates/openbao-http",
+    "crates/passport-tenant-config",
     "crates/selfhost-bundle",
     "crates/selfhost-identity",
 ]
@@ -30,6 +31,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 serde_yaml = "0.9.34"
 sha2 = "0.10"
 tempfile = "3"
+thiserror = "2"
 tokio = { version = "1.53.3", features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 url = "2"
 uuid = { version = "1", features = ["serde", "v4", "v5"] }

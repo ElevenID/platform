@@ -881,6 +881,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "marty-passport-tenant-config"
+version = "0.1.0"
+dependencies = [
+ "mmf-core",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "marty-selfhost-bundle"
 version = "0.1.0"
 dependencies = [
@@ -938,6 +948,17 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "mmf-core"
+version = "0.1.1"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=67e6121f233d3edbb07a35b9b3be2ae7e1462821#67e6121f233d3edbb07a35b9b3be2ae7e1462821"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
 ]
 
 [[package]]
