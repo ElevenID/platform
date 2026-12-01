@@ -113,3 +113,20 @@ operator and service consumer paths until their replacements qualify. The
 platform CI tests the extracted crates and remote-account fixtures from its
 own checkout. Live issuer and installer qualification use their existing
 acceptance procedures.
+
+
+## Self-host bundle packager extraction
+
+The platform Rust workspace builds the self-host bundle packager and the
+secret-closure CLI. Their sources, package contract tests, and two reference
+fixtures come from the pinned application source above. The package tests
+exercise synthetic bundle inputs and recorded Python parity. The packager
+accepts the product input directory through its existing `--repo-root` option.
+
+Application CI still owns the tests that consume the full production bundle
+descriptor, Compose overlays, Kubernetes recovery assets, and service
+fixtures. The nightly native archive and prepared customer bundle are also
+still produced there. Before switching those consumers, qualify the extracted
+CLI against an exact versioned product input set in the executable, rendering,
+secret-closure, and recovery tests. Preserve the original nightly and
+customer bundle evidence through the transition.
