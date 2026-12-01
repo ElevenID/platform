@@ -814,6 +814,7 @@ async fn local_account_and_eab_keep_their_original_semantics() {
     http.done();
 }
 
+#[cfg(unix)]
 /// Official binary protocol proof only. This does not qualify the shipped image,
 /// restart recovery, certificate issuance by a public CA, or public reachability.
 #[tokio::test]

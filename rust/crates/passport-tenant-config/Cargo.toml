@@ -1,0 +1,18 @@
+[package]
+name = "marty-passport-tenant-config"
+version = "0.1.0"
+description = "Shared Passport tenant keyring deployment configuration"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+mmf-core = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "67e6121f233d3edbb07a35b9b3be2ae7e1462821" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
