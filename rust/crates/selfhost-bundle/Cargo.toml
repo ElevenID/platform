@@ -31,3 +31,22 @@ path = "src/main.rs"
 [[bin]]
 name = "check-selfhost-secret-closure"
 path = "src/secret_closure_main.rs"
+
+[features]
+product-integration = []
+
+[[test]]
+name = "executable_bundle"
+required-features = ["product-integration"]
+
+[[test]]
+name = "installer_layers"
+required-features = ["product-integration"]
+
+[[test]]
+name = "kubernetes_recovery_assets"
+required-features = ["product-integration"]
+
+[[test]]
+name = "secret_closure"
+required-features = ["product-integration"]

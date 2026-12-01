@@ -130,3 +130,12 @@ still produced there. Before switching those consumers, qualify the extracted
 CLI against an exact versioned product input set in the executable, rendering,
 secret-closure, and recovery tests. Preserve the original nightly and
 customer bundle evidence through the transition.
+
+The product integration CI runs the executable, installer layer, recovery
+asset and secret-closure tests against the pinned application checkout. It
+checks the source commit before using the application inputs and verifies the
+standalone Compose renderer through the existing digest-pinned installer.
+The independent Rust workspace tests run before CI checks out the product
+inputs. This qualifies test consumption from a separate source tree. Nightly
+adoption still requires the versioned release input, producer and retained
+recovery checks.
