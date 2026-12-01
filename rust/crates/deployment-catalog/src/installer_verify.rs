@@ -2,6 +2,7 @@
 //! Callers exclusively own staging and consume the same bytes after verification.
 #![cfg(target_os = "linux")]
 
+use crate::installer_release::{PLATFORM_OPERATOR_WORKFLOW, PLATFORM_REPOSITORY, REPOSITORY};
 use sha2::{Digest, Sha256};
 use std::{
     cell::RefCell,
@@ -21,12 +22,14 @@ const GH_SHA: &str = "cbfdc94f3a5c0713c0d6df3e0a1d88a59a76b0c52332aad7d21d112f9d
 // duplicate-field rejection in installer_release::verify_gh_certificate. A
 // change to that policy must change this revision. Nothing is persisted across
 // transactions, executables, or policy revisions.
-const VERIFICATION_POLICY: [&str; 9] = [
-    "elevenid.installer-blob-verification/v1",
+const VERIFICATION_POLICY: [&str; 11] = [
+    "elevenid.installer-blob-verification/v2",
     crate::installer_release::REPOSITORY,
+    PLATFORM_REPOSITORY,
     crate::installer_release::REF,
     crate::installer_release::ISSUER,
     "1140864197",
+    "1459541945",
     "github-hosted",
     "https://slsa.dev/provenance/v1",
     COSIGN_SHA,
@@ -38,11 +41,12 @@ struct VerificationKey {
     subject: (String, u64),
     signature: (String, u64),
     provenance: (String, u64),
+    repository: &'static str,
     workflow: String,
     source: String,
     run: u64,
     attempt: u64,
-    policy: [&'static str; 9],
+    policy: [&'static str; 11],
 }
 
 fn file_digest(path: &Path, limit: u64, executable: bool) -> Result<(String, u64)> {
@@ -105,6 +109,88 @@ fn sidecar(path: &Path, suffix: &str) -> PathBuf {
 fn text(path: &Path) -> Result<&str> {
     path.to_str()
         .ok_or_else(|| "verification path is not UTF-8".into())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlatformOperatorInventory {
+    schema: String,
+    repository: String,
+    source_sha: String,
+    release_tag: String,
+    build_run_id: u64,
+    build_run_attempt: u64,
+    platform: String,
+    product_inputs_sha256: String,
+    operator: PlatformOperatorAsset,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlatformOperatorAsset {
+    name: String,
+    size: u64,
+    sha256: String,
+}
+
+/// Read-only verification of both platform operator subjects for an exact selection.
+pub fn verify_platform_operator(args: &[String]) -> Result<()> {
+    let [directory, stage, gh, source, tag, run, attempt, product_digest] = args else {
+        return Err("platform operator verification requires the exact paths and selection".into());
+    };
+    let run = run.parse::<u64>().map_err(|_| "invalid producer run")?;
+    let attempt = attempt
+        .parse::<u64>()
+        .map_err(|_| "invalid producer attempt")?;
+    let hex = regex::Regex::new(r"\A[0-9a-f]{64}\z").unwrap();
+    if !hex.is_match(product_digest)
+        || !regex::Regex::new(r"\Av(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z")
+            .unwrap()
+            .is_match(tag)
+    {
+        return Err("invalid platform operator release selection".into());
+    }
+    let directory = Path::new(directory);
+    let inventory_path = directory.join("platform-operator-inventory.json");
+    let tools = VerificationTools::new(Path::new(stage), Path::new(gh))?;
+    let verify = |path: &Path| {
+        tools.check_tools()?;
+        tools.verify_with_producer(
+            path,
+            PLATFORM_REPOSITORY,
+            PLATFORM_OPERATOR_WORKFLOW,
+            source,
+            run,
+            attempt,
+            crate::installer_runtime::run_installer_verifier,
+        )
+    };
+    let bytes = read_private_bytes(&inventory_path, 16384)?;
+    if verify(&inventory_path)? != crate::installer_release::sha256(&bytes) {
+        return Err("platform operator inventory changed".into());
+    }
+    let record: PlatformOperatorInventory = crate::installer_json::decode(&bytes)
+        .and_then(serde_json::from_value)
+        .map_err(|_| "invalid platform operator inventory")?;
+    if record.schema != "elevenid.platform-operator-inventory/v1"
+        || record.repository != PLATFORM_REPOSITORY
+        || record.source_sha != *source
+        || record.release_tag != *tag
+        || record.build_run_id != run
+        || record.build_run_attempt != attempt
+        || record.platform != "linux/amd64"
+        || record.product_inputs_sha256 != *product_digest
+        || record.operator.name != "marty-deploy-linux-amd64"
+        || !hex.is_match(&record.operator.sha256)
+    {
+        return Err("platform operator inventory differs from the selected release".into());
+    }
+    let operator = directory.join(&record.operator.name);
+    check_private_asset(&operator, &record.operator.sha256, record.operator.size)?;
+    if verify(&operator)? != record.operator.sha256 {
+        return Err("signed platform operator differs from inventory".into());
+    }
+    Ok(())
 }
 
 pub(crate) fn read_private_record(path: &Path) -> Result<Vec<u8>> {
@@ -217,15 +303,30 @@ impl VerificationTools {
         source: &str,
         run: u64,
         attempt: u64,
+        invoke: impl FnMut(&Path, &[&str], &Path) -> Result<String>,
+    ) -> Result<String> {
+        self.verify_with_producer(subject, REPOSITORY, workflow, source, run, attempt, invoke)
+    }
+
+    fn verify_with_producer(
+        &self,
+        subject: &Path,
+        repository: &'static str,
+        workflow: &str,
+        source: &str,
+        run: u64,
+        attempt: u64,
         mut invoke: impl FnMut(&Path, &[&str], &Path) -> Result<String>,
     ) -> Result<String> {
-        if ![
+        let application_workflow = [
             ".github/workflows/nightly-release.yml",
             ".github/workflows/cd.yml",
             ".github/workflows/installer-promote.yml",
             crate::installer_release::ACCEPTANCE_WORKFLOW,
         ]
-        .contains(&workflow)
+        .contains(&workflow);
+        if !((repository == REPOSITORY && application_workflow)
+            || (repository == PLATFORM_REPOSITORY && workflow == PLATFORM_OPERATOR_WORKFLOW))
             || !regex::Regex::new(r"\A[0-9a-f]{40}\z")
                 .unwrap()
                 .is_match(source)
@@ -251,6 +352,7 @@ impl VerificationTools {
             subject: before.clone(),
             signature: signature_before.clone(),
             provenance: provenance_before.clone(),
+            repository,
             workflow: workflow.into(),
             source: source.into(),
             run,
@@ -258,8 +360,7 @@ impl VerificationTools {
             policy: VERIFICATION_POLICY,
         };
         if !self.verified.borrow().contains(&key) {
-            let identity =
-                format!("https://github.com/ElevenID/marty-ui/{workflow}@refs/heads/main");
+            let identity = format!("https://github.com/{repository}/{workflow}@refs/heads/main");
             invoke(
                 &self.cosign,
                 &[
@@ -274,7 +375,7 @@ impl VerificationTools {
                 ],
                 &self.staging,
             )?;
-            let signer = format!("ElevenID/marty-ui/{workflow}");
+            let signer = format!("{repository}/{workflow}");
             let output = invoke(
                 &self.gh,
                 &[
@@ -284,7 +385,7 @@ impl VerificationTools {
                     "--bundle",
                     text(&provenance)?,
                     "--repo",
-                    "ElevenID/marty-ui",
+                    repository,
                     "--signer-workflow",
                     &signer,
                     "--source-ref",
@@ -299,8 +400,9 @@ impl VerificationTools {
                 ],
                 &self.staging,
             )?;
-            crate::installer_release::verify_gh_certificate(
+            crate::installer_release::verify_gh_certificate_for(
                 output.as_bytes(),
+                repository,
                 workflow,
                 source,
                 run,
@@ -417,6 +519,55 @@ mod tests {
         assert_eq!(verify_counted(&tools, &copied, &mut calls).unwrap(), digest);
         assert_eq!(calls, 2);
         assert_eq!(tools.verified.borrow().len(), 1);
+    }
+
+    #[test]
+    fn platform_operator_requires_its_workflow_and_repository_identity() {
+        let (_directory, subject, tools) = fixture();
+        let mut application_calls = 0;
+        verify_counted(&tools, &subject, &mut application_calls).unwrap();
+        assert!(tools
+            .verify_with_producer(
+                &subject,
+                PLATFORM_REPOSITORY,
+                WORKFLOW,
+                SOURCE,
+                42,
+                2,
+                |_, _, _| panic!("platform must reject the application workflow")
+            )
+            .is_err());
+        assert!(tools
+            .verify_with_producer(
+                &subject,
+                PLATFORM_REPOSITORY,
+                PLATFORM_OPERATOR_WORKFLOW,
+                SOURCE,
+                42,
+                2,
+                |_, _, _| Ok(certificate())
+            )
+            .is_err());
+        let platform = certificate()
+            .replace(REPOSITORY, PLATFORM_REPOSITORY)
+            .replace(WORKFLOW, PLATFORM_OPERATOR_WORKFLOW)
+            .replace("1140864197", "1459541945");
+        let mut calls = 0;
+        tools.verify_with_producer(
+            &subject, PLATFORM_REPOSITORY, PLATFORM_OPERATOR_WORKFLOW, SOURCE, 42, 2,
+            |tool, args, _| {
+                calls += 1;
+                if tool == tools.gh {
+                    assert!(args.contains(&PLATFORM_REPOSITORY));
+                    assert!(args.contains(&"ElevenID/platform/.github/workflows/operator-release.yml"));
+                } else {
+                    assert!(args.contains(&"https://github.com/ElevenID/platform/.github/workflows/operator-release.yml@refs/heads/main"));
+                }
+                Ok(platform.clone())
+            }
+        ).unwrap();
+        assert_eq!(calls, 2);
+        assert_eq!(tools.verified.borrow().len(), 2);
     }
 
     #[test]

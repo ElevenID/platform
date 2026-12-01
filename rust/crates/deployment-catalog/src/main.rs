@@ -649,6 +649,15 @@ fn run() -> Result<(), String> {
         println!("{}", env!("MARTY_DEPLOY_BUILD_IDENTITY"));
         return Ok(());
     }
+    if args
+        .first()
+        .is_some_and(|arg| arg == "verify-platform-operator")
+    {
+        #[cfg(target_os = "linux")]
+        return marty_deployment_catalog::installer_verify::verify_platform_operator(&args[1..]);
+        #[cfg(not(target_os = "linux"))]
+        return Err("platform operator verification requires Linux".into());
+    }
     if args.first().is_some_and(|arg| arg == "kms") {
         #[cfg(target_os = "linux")]
         return marty_deployment_catalog::installer_kms::run(&args[1..]);

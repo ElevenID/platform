@@ -189,8 +189,10 @@ deployment fixtures.
 The platform operator candidate workflow authenticates an exact immutable
 application release and checks its product receipt against the independently
 selected digest. It builds the Linux amd64 operator with the platform commit
-and tag embedded, then signs and verifies the binary and its inventory. The
-workflow keeps these subjects in the workflow run for release qualification.
+and tag embedded, then signs and verifies the binary and its inventory using
+both the Python and native verifiers. Native trust is scoped to the platform
+operator workflow and uses a producer-bound transaction cache. The workflow
+keeps these subjects in the workflow run for release qualification.
 Fresh install, upgrade, rollback, and recovery remain release gates.
 
 ## Shared identity crates

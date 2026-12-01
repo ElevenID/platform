@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub type Result<T> = std::result::Result<T, String>;
 pub const REPOSITORY: &str = "ElevenID/marty-ui";
+pub(crate) const PLATFORM_REPOSITORY: &str = "ElevenID/platform";
+pub(crate) const PLATFORM_OPERATOR_WORKFLOW: &str = ".github/workflows/operator-release.yml";
 pub const REF: &str = "refs/heads/main";
 pub const ISSUER: &str = "https://token.actions.githubusercontent.com";
 pub const PROMOTION_WORKFLOW: &str = ".github/workflows/installer-promote.yml";
@@ -767,6 +769,22 @@ pub fn verify_gh_certificate(
     run_id: u64,
     attempt: u64,
 ) -> Result<()> {
+    verify_gh_certificate_for(output, REPOSITORY, workflow, source_sha, run_id, attempt)
+}
+
+pub(crate) fn verify_gh_certificate_for(
+    output: &[u8],
+    repository: &str,
+    workflow: &str,
+    source_sha: &str,
+    run_id: u64,
+    attempt: u64,
+) -> Result<()> {
+    let repository_id = match (repository, workflow) {
+        (PLATFORM_REPOSITORY, PLATFORM_OPERATOR_WORKFLOW) => "1459541945",
+        (REPOSITORY, name) if name != PLATFORM_OPERATOR_WORKFLOW => "1140864197",
+        _ => return Err("invalid expected certificate producer".into()),
+    };
     require(
         pattern(workflow, r"\A\.github/workflows/[A-Za-z0-9_-]+\.ya?ml\z")
             && sha(source_sha, 40)
@@ -787,16 +805,14 @@ pub fn verify_gh_certificate(
         .and_then(Value::as_object)
         .ok_or("verified certificate missing")?;
     let invocation =
-        format!("https://github.com/{REPOSITORY}/actions/runs/{run_id}/attempts/{attempt}");
-    let signer = format!("https://github.com/{REPOSITORY}/{workflow}@{REF}");
+        format!("https://github.com/{repository}/actions/runs/{run_id}/attempts/{attempt}");
+    let signer = format!("https://github.com/{repository}/{workflow}@{REF}");
+    let repository_uri = format!("https://github.com/{repository}");
     for (key, expected) in [
         ("issuer", ISSUER),
         ("runnerEnvironment", "github-hosted"),
-        (
-            "sourceRepositoryURI",
-            "https://github.com/ElevenID/marty-ui",
-        ),
-        ("sourceRepositoryIdentifier", "1140864197"),
+        ("sourceRepositoryURI", repository_uri.as_str()),
+        ("sourceRepositoryIdentifier", repository_id),
         ("sourceRepositoryDigest", source_sha),
         ("sourceRepositoryRef", REF),
         ("buildSignerURI", signer.as_str()),
@@ -808,7 +824,7 @@ pub fn verify_gh_certificate(
         )?;
     }
     for (key, expected) in [
-        ("githubWorkflowRepository", REPOSITORY),
+        ("githubWorkflowRepository", repository),
         ("githubWorkflowSHA", source_sha),
         ("githubWorkflowRef", REF),
     ] {

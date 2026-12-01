@@ -83,6 +83,7 @@ jobs:
             https://github.com/cli/cli/releases/download/v2.103.2/gh_2.103.2_linux_amd64.tar.gz
           printf '%s  %s\n' 62ccf747115ddc61237efffdde66a3c8f70ba249433dc64f70801089b59c59c8 "$ROOT/gh.tar.gz" | sha256sum -c -
           tar -xzf "$ROOT/gh.tar.gz" -C "$ROOT" gh_2.103.2_linux_amd64/bin/gh
+          chmod 700 "$ROOT/gh_2.103.2_linux_amd64/bin/gh"
           python3 scripts/qualify_native_operator.py --directory "$ROOT/assets" --target-dir "$ROOT/target" \
             --cosign "$ROOT/cosign" --gh "$ROOT/gh_2.103.2_linux_amd64/bin/gh" \
             --producer-repository "$PRODUCT_REPOSITORY" --tag "$PRODUCT_TAG" --source-sha "$PRODUCT_SHA" \
@@ -104,16 +105,21 @@ jobs:
           INVENTORY_BUNDLE: ${{ steps.inventory.outputs.bundle-path }}
         run: |
           set -euo pipefail
+          umask 077
           cp -- "$BINARY_BUNDLE" "$ROOT/subjects/marty-deploy-linux-amd64.provenance.jsonl"
           cp -- "$INVENTORY_BUNDLE" "$ROOT/subjects/platform-operator-inventory.json.provenance.jsonl"
           for subject in marty-deploy-linux-amd64 platform-operator-inventory.json; do
             file="$ROOT/subjects/$subject"
             "$ROOT/cosign" sign-blob --yes --bundle "$file.sigstore.json" "$file"
+            chmod 600 "$file" "$file.sigstore.json" "$file.provenance.jsonl"
           done
           python3 scripts/verify_platform_operator.py --directory "$ROOT/subjects" \
             --cosign "$ROOT/cosign" --gh "$ROOT/gh_2.103.2_linux_amd64/bin/gh" \
             --tag "$PLATFORM_TAG" --source-sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
             --run-attempt "$GITHUB_RUN_ATTEMPT" --product-inputs-sha256 "$PRODUCT_INPUTS_SHA256"
+          "$ROOT/target/release/marty-deploy" verify-platform-operator \
+            "$ROOT/subjects" "$ROOT" "$ROOT/gh_2.103.2_linux_amd64/bin/gh" \
+            "$GITHUB_SHA" "$PLATFORM_TAG" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$PRODUCT_INPUTS_SHA256"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: platform-operator-candidate-${{ github.run_id }}-${{ github.run_attempt }}
