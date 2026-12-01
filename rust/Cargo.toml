@@ -1,5 +1,11 @@
 [workspace]
-members = ["crates/acme-client", "crates/openbao-http", "crates/selfhost-bundle"]
+members = [
+    "crates/acme-client",
+    "crates/managed-key-reference",
+    "crates/openbao-http",
+    "crates/selfhost-bundle",
+    "crates/selfhost-identity",
+]
 exclude = ["vendor/instant-acme"]
 resolver = "2"
 
@@ -25,4 +31,6 @@ serde_yaml = "0.9.34"
 sha2 = "0.10"
 tempfile = "3"
 tokio = { version = "1.53.3", features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+url = "2"
+uuid = { version = "1", features = ["serde", "v4", "v5"] }
 zip = { version = "=9.0.5", default-features = false, features = ["deflate-flate2"] }
