@@ -8,6 +8,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+#[cfg(feature = "acceptance-support")]
+pub mod acceptance;
 pub mod process;
 mod publication;
 pub mod secret_closure;

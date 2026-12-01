@@ -71,7 +71,7 @@ fn hashes(root: &Path) -> BTreeMap<String, String> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Role {
+pub enum Role {
     NativeHttp,
     NativeGrpc,
     GatewayHttp,
@@ -130,7 +130,7 @@ const ROLES: &[Role] = &[
 
 /// No arbitrary URLs, credentials, paths or hostnames are accepted by this seam.
 /// The later owner must prove these ports belong to its isolated namespace.
-pub(super) struct OwnedEndpoints(pub(super) BTreeMap<Role, u16>);
+pub struct OwnedEndpoints(pub BTreeMap<Role, u16>);
 impl OwnedEndpoints {
     fn validate(&self) -> Result<()> {
         require(
@@ -341,7 +341,7 @@ const MAPPINGS: &[(&str, &str, Role, &str)] = &[
     ),
 ];
 
-pub(super) fn expected_secrets(owner: &str) -> BTreeSet<&'static str> {
+pub fn expected_secrets(owner: &str) -> BTreeSet<&'static str> {
     match owner {
         "issuance-native" => [
             "marty_db_password",
@@ -449,15 +449,15 @@ fn secret_field(owner: &str, key: &str) -> Result<&'static str> {
     }
 }
 
-pub(super) struct ClosedSelfhostModel {
-    pub(super) full_model: Value,
+pub struct ClosedSelfhostModel {
+    pub full_model: Value,
     secret_directory: PathBuf,
     model_hash: String,
 }
 /// Compose serialization, NOT environment ready for direct process/Docker use.
-pub(super) struct RawComposeRuntime {
-    pub(super) environments: BTreeMap<String, BTreeMap<String, String>>,
-    pub(super) secret_mounts: BTreeMap<String, BTreeMap<String, PathBuf>>,
+pub struct RawComposeRuntime {
+    pub environments: BTreeMap<String, BTreeMap<String, String>>,
+    pub secret_mounts: BTreeMap<String, BTreeMap<String, PathBuf>>,
 }
 impl ClosedSelfhostModel {
     /// `expected` is separately rendered source+bundle override, not a projection
@@ -665,10 +665,7 @@ impl ClosedSelfhostModel {
         }
         Ok(())
     }
-    pub(super) fn map_owned_endpoints(
-        &self,
-        endpoints: &OwnedEndpoints,
-    ) -> Result<RawComposeRuntime> {
+    pub fn map_owned_endpoints(&self, endpoints: &OwnedEndpoints) -> Result<RawComposeRuntime> {
         self.validate()?;
         endpoints.validate()?;
         let mut environments = BTreeMap::new();
@@ -798,33 +795,33 @@ fn normalize_model(mut model: Value, root: &Path) -> Result<Value> {
 
 /// Owns original Compose representation and its independently checked view.
 /// Only the original representation can be handed back to Compose for creation.
-pub(super) struct PreparedCompose {
+pub struct PreparedCompose {
     owned: tempfile::TempDir,
     source_root: PathBuf,
     source_hashes: BTreeMap<String, String>,
     raw_model: Value,
     raw_hash: String,
     model: ClosedSelfhostModel,
-    pub(super) secret_directory: PathBuf,
+    pub secret_directory: PathBuf,
 }
 impl PreparedCompose {
-    pub(super) fn raw_model(&self) -> &Value {
+    pub fn raw_model(&self) -> &Value {
         self.verify_sources();
         &self.raw_model
     }
-    pub(super) fn directory(&self) -> &Path {
+    pub fn directory(&self) -> &Path {
         self.owned.path()
     }
-    pub(super) fn retain_for_parent(&mut self, parent: &Path) {
+    pub fn retain_for_parent(&mut self, parent: &Path) {
         assert!(self.owned.path().starts_with(parent));
         assert_ne!(self.owned.path(), parent);
         self.owned.disable_cleanup(true);
     }
     /// Preserve synthetic inputs when a runtime owner could not verify cleanup.
-    pub(super) fn finish(self, retain: bool) -> Option<PathBuf> {
+    pub fn finish(self, retain: bool) -> Option<PathBuf> {
         retain.then(|| self.owned.keep())
     }
-    pub(super) fn verify_sources(&self) {
+    pub fn verify_sources(&self) {
         assert_eq!(
             self.source_hashes,
             hashes(&self.source_root),
@@ -840,7 +837,7 @@ impl PreparedCompose {
     }
 }
 
-pub(super) fn prepare(repo: &Path, extracted: &Path) -> PreparedCompose {
+pub fn prepare(repo: &Path, extracted: &Path) -> PreparedCompose {
     let source_hashes = hashes(repo);
     let source: serde_yaml::Value = serde_yaml::from_slice(&bounded_file(
         &repo.join("docker-compose.selfhost.prod.yml"),
@@ -949,7 +946,7 @@ pub(super) fn prepare(repo: &Path, extracted: &Path) -> PreparedCompose {
         "837fd1d35bf6a494f41b5b5988269a7be79de337cf1a1a6ff0e45ab51bb4e9be"
     );
     assert!(renderer.is_file());
-    let version = marty_selfhost_bundle::process::compose(
+    let version = crate::process::compose(
         extracted,
         &["version".into(), "--short".into()],
         executable.as_ref(),
@@ -971,8 +968,7 @@ pub(super) fn prepare(repo: &Path, extracted: &Path) -> PreparedCompose {
             args.extend(["-f".into(), (*file).into()]);
         }
         args.extend(["config".into(), "--format".into(), "json".into()]);
-        let result =
-            marty_selfhost_bundle::process::compose(root, &args, executable.as_ref()).unwrap();
+        let result = crate::process::compose(root, &args, executable.as_ref()).unwrap();
         serde_json::from_str::<Value>(&result).unwrap()
     };
     let expected = normalize_model(
@@ -1023,7 +1019,7 @@ pub(super) fn prepare(repo: &Path, extracted: &Path) -> PreparedCompose {
 
 // Acceptance reuses the fixture; the bundle test owns its cleanup control.
 #[allow(dead_code)]
-pub(super) fn assert_prepared_inputs_survive_child_unwind_until_parent_removes_scratch() {
+pub fn assert_prepared_inputs_survive_child_unwind_until_parent_removes_scratch() {
     // Cleanup-only owner control: this intentionally does not qualify a model.
     let parent = tempfile::tempdir().unwrap();
     let owned = tempfile::tempdir_in(parent.path()).unwrap();
@@ -1058,7 +1054,7 @@ pub(super) fn assert_prepared_inputs_survive_child_unwind_until_parent_removes_s
     assert!(!root.exists());
 }
 
-pub(super) fn qualify(repo: &Path, extracted: &Path) {
+pub fn qualify(repo: &Path, extracted: &Path) {
     let prepared = prepare(repo, extracted);
     let model = &prepared.model;
     let expected = model.full_model.clone();

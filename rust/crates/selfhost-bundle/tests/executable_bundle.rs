@@ -7,12 +7,11 @@ use std::{
     process::{Command, Stdio},
 };
 
-#[path = "support/extracted_bundle.rs"]
-mod extracted_bundle;
-#[path = "support/resolved_selfhost_runtime.rs"]
-mod resolved_selfhost_runtime;
-use extracted_bundle::{
-    assert_contained_references, assert_descriptor_inventory, inventory, ExtractedBundle,
+use marty_selfhost_bundle::acceptance::{
+    extracted_bundle::{
+        self, assert_contained_references, assert_descriptor_inventory, inventory, ExtractedBundle,
+    },
+    resolved_selfhost_runtime,
 };
 
 #[test]

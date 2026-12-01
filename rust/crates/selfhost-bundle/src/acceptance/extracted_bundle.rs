@@ -9,7 +9,7 @@ use std::{
 
 // Independent filesystem inventory: None denotes a directory, including empty
 // directories and the root. Do not reuse the implementation's ownership marker.
-pub(super) fn inventory(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+pub fn inventory(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
     fn walk(root: &Path, path: &Path, result: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
         let metadata = fs::symlink_metadata(path).unwrap();
         assert!(!metadata.file_type().is_symlink());
@@ -31,7 +31,7 @@ pub(super) fn inventory(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
     result
 }
 
-pub(super) fn assert_descriptor_inventory(repo: &Path, output: &Path) {
+pub fn assert_descriptor_inventory(repo: &Path, output: &Path) {
     let descriptor: serde_json::Value = serde_json::from_slice(
         &fs::read(repo.join("deploy-config/bundles/selfhost.json")).unwrap(),
     )
@@ -77,7 +77,7 @@ pub(super) fn assert_descriptor_inventory(repo: &Path, output: &Path) {
     let actual = inventory(output);
     for generated in [
         descriptor["render"]["output_file"].as_str().unwrap(),
-        marty_selfhost_bundle::MARKER,
+        crate::MARKER,
     ] {
         let value = actual.get(Path::new(generated)).unwrap().clone();
         assert!(value.as_ref().is_some_and(|bytes| !bytes.is_empty()));
@@ -89,7 +89,7 @@ pub(super) fn assert_descriptor_inventory(repo: &Path, output: &Path) {
     );
 }
 
-pub(super) fn assert_contained_references(root: &Path, rendered: &str) {
+pub fn assert_contained_references(root: &Path, rendered: &str) {
     fn reference(root: &Path, value: &str) -> String {
         // Compose config --no-interpolate may anchor an unresolved selector to
         // its working directory. Only this exact extracted-root prefix is allowed.
@@ -167,20 +167,20 @@ pub(super) fn assert_contained_references(root: &Path, rendered: &str) {
     }
 }
 
-pub(super) struct ExtractedBundle {
+pub struct ExtractedBundle {
     owned: tempfile::TempDir,
-    pub(super) output: PathBuf,
-    pub(super) extracted: PathBuf,
+    pub output: PathBuf,
+    pub extracted: PathBuf,
     verified_inventory: BTreeMap<PathBuf, Option<Vec<u8>>>,
 }
 impl ExtractedBundle {
     // This shared support module is also compiled by the issuance image-loader
     // gate, which must use create_with to bracket the child operation record.
     #[allow(dead_code)]
-    pub(super) fn create(repo: &Path, cli: Command) -> Self {
+    pub fn create(repo: &Path, cli: Command) -> Self {
         Self::create_with(repo, cli, |command| command.output().unwrap())
     }
-    pub(super) fn create_with(
+    pub fn create_with(
         repo: &Path,
         mut cli: Command,
         execute: impl FnOnce(&mut Command) -> std::process::Output,
@@ -271,13 +271,13 @@ impl ExtractedBundle {
             "config".into(),
             "--no-interpolate".into(),
         ];
-        let rendered = marty_selfhost_bundle::process::compose(
+        let rendered = crate::process::compose(
             &extracted,
             &args,
             std::env::var_os("MARTY_SELFHOST_BUNDLE_TEST_COMPOSE").as_ref(),
         )
         .unwrap();
-        marty_selfhost_bundle::transform::validate_strict(&rendered).unwrap();
+        crate::transform::validate_strict(&rendered).unwrap();
         assert_contained_references(&extracted, &rendered);
         let verified_inventory = inventory(&output);
         Self {
@@ -287,17 +287,17 @@ impl ExtractedBundle {
             verified_inventory,
         }
     }
-    pub(super) fn directory(&self) -> &Path {
+    pub fn directory(&self) -> &Path {
         self.owned.path()
     }
     /// The runtime host owns the enclosing scratch until resource recovery has
     /// completed. Child unwinding must not remove assets still mounted there.
-    pub(super) fn retain_for_parent(&mut self, parent: &Path) {
+    pub fn retain_for_parent(&mut self, parent: &Path) {
         assert!(self.owned.path().starts_with(parent));
         assert_ne!(self.owned.path(), parent);
         self.owned.disable_cleanup(true);
     }
-    pub(super) fn verify_unchanged(&self) {
+    pub fn verify_unchanged(&self) {
         assert_eq!(inventory(&self.extracted), self.verified_inventory);
         assert_eq!(inventory(&self.output), self.verified_inventory);
     }
@@ -306,7 +306,7 @@ impl ExtractedBundle {
 // This helper is source-included by acceptance, but only the bundle test owns
 // the pure inventory check.
 #[allow(dead_code)]
-pub(super) fn assert_jointly_mutated_verified_bundle_is_refused() {
+pub fn assert_jointly_mutated_verified_bundle_is_refused() {
     let owned = tempfile::tempdir().unwrap();
     let output = owned.path().join("output");
     let extracted = owned.path().join("extracted");
@@ -334,7 +334,7 @@ pub(super) fn assert_jointly_mutated_verified_bundle_is_refused() {
 
 // Acceptance reuses the fixture; the bundle test owns its cleanup control.
 #[allow(dead_code)]
-pub(super) fn assert_extracted_inputs_survive_child_unwind_until_parent_removes_scratch() {
+pub fn assert_extracted_inputs_survive_child_unwind_until_parent_removes_scratch() {
     let parent = tempfile::tempdir().unwrap();
     let owned = tempfile::tempdir_in(parent.path()).unwrap();
     let root = owned.path().to_owned();
