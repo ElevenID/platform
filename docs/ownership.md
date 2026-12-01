@@ -236,9 +236,16 @@ on a fresh installation. It verifies the running platform executable against
 the signed operator, runs the existing Docker and Compose preflight, and
 retains the executable, runtime observation and creation receipt before the
 installation directory is published. The journal binds that evidence and
-reopening verifies it. This path ends at Verified before provisioning. A
-runtime consumer must recheck the bound engine and reserve the recorded
-loopback port before starting services.
+reopening verifies it. This preflight path ends at Verified.
+
+The internal `install-platform-rootless INSTALLATION DOCKER HOST ENGINE` command
+takes the same release inputs and continues a fresh prepared installation in
+one invocation. It retains the installation lock, creation capabilities and
+loopback port across publication. It rechecks the signed product and exact
+running operator, observes the same rootless engine again, and runs the shared
+storage canary and managed application startup. It preserves Provisioning
+state for installed-journey qualification. The original installer and its
+historical release records continue through their existing entry point.
 
 ## Shared identity crates
 

@@ -368,7 +368,7 @@ fn confirm(directory: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn persist_signed(
+pub(crate) fn persist_signed(
     state: &mut InstallerState,
     source: &Path,
     name: &str,

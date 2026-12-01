@@ -345,9 +345,14 @@ fn prepare(state: &LockedInspection, installation: &Path, docker: &Path) -> Resu
         format!("sha256:{}", installer_release::sha256(&inventory_bytes))
             == journal.identity().inventory_sha256,
     )?;
-    let inventory = installer_release::parse_inventory(&inventory_bytes)?;
+    let inventory = installer_verify::read_product_inventory(state)?;
     let operator_sha256 = installer_verify::operator_digest(&installation.join("marty-deploy"))?;
-    require(inventory.artifact("marty-deploy-linux-amd64")?.sha256 == operator_sha256)?;
+    let platform = installer_verify::bound_platform_operator(state)?;
+    let expected_operator = match &platform {
+        Some((digest, _)) => digest,
+        None => &inventory.artifact("marty-deploy-linux-amd64")?.sha256,
+    };
+    require(expected_operator == &operator_sha256)?;
     let mut configuration = Configuration {
         schema: CONFIGURATION_SCHEMA.into(),
         installation_id: journal.installation_id(),

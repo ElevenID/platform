@@ -667,6 +667,15 @@ fn run() -> Result<(), String> {
         #[cfg(not(target_os = "linux"))]
         return Err("platform release verification requires Linux".into());
     }
+    if args
+        .first()
+        .is_some_and(|arg| arg == "install-platform-rootless")
+    {
+        #[cfg(target_os = "linux")]
+        return marty_deployment_catalog::installer_verify::install_platform_rootless(&args[1..]);
+        #[cfg(not(target_os = "linux"))]
+        return Err("platform rootless installation requires Linux".into());
+    }
     if args.first().is_some_and(|arg| arg == "kms") {
         #[cfg(target_os = "linux")]
         return marty_deployment_catalog::installer_kms::run(&args[1..]);

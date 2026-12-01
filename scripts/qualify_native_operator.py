@@ -93,6 +93,8 @@ def qualify(args: argparse.Namespace) -> str:
                            cwd=ROOT, env=env, check=True)
             subprocess.run([*cargo, "test", *build_options, "--lib", "installer_fetch::tests"],
                            cwd=ROOT, env=env, check=True)
+            subprocess.run([*cargo, "test", *build_options, "--lib", "installer_rootless_storage_canary::tests"],
+                           cwd=ROOT, env=env, check=True)
             env.update(
                 MARTY_OPERATOR_TEST_RELEASE_ASSETS=str(args.directory.resolve(strict=True)),
                 MARTY_OPERATOR_TEST_GH=str(args.gh.resolve(strict=True)),

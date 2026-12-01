@@ -300,7 +300,7 @@ fn reopen_with<T>(
 }
 
 pub(super) fn initialize(installation: &Path, args: &[String]) -> Result<()> {
-    initialize_release(installation, args, |_| Ok(None))
+    initialize_release(installation, args, |_| Ok(None)).map(|_| ())
 }
 
 pub(super) fn initialize_rootless(
@@ -310,6 +310,16 @@ pub(super) fn initialize_rootless(
     engine: &str,
     args: &[String],
 ) -> Result<()> {
+    prepare_rootless(installation, docker, host, engine, args).map(|_| ())
+}
+
+fn prepare_rootless(
+    installation: &Path,
+    docker: &Path,
+    host: &str,
+    engine: &str,
+    args: &[String],
+) -> Result<PublishedInstallation<CheckedPlatformRelease>> {
     crate::installer_command::require_rootless_process()?;
     let stage = Path::new(
         args.get(1)
@@ -344,9 +354,54 @@ pub(super) fn initialize_rootless(
             evidence,
             executable,
             executable_sha256: release.operator_sha256.clone(),
-            _port_reservation: port_reservation,
+            port_reservation,
         }))
     })
+}
+
+pub(super) fn install_rootless(
+    installation: &Path,
+    docker: &Path,
+    host: &str,
+    engine: &str,
+    args: &[String],
+) -> Result<()> {
+    let PublishedInstallation {
+        mut state,
+        payload: release,
+        runtime,
+    } = prepare_rootless(installation, docker, host, engine, args)?;
+    let runtime = runtime.ok_or("prepared rootless runtime is absent")?;
+    state.with_inspection(|view| {
+        view.require_path_binding(installation)?;
+        verify_retained_runtime(view, installation, &release.operator_sha256)?;
+        verify_prepared_bundle(view, installation, &release)
+    })?;
+    let observation =
+        DockerRunner::from_binding(docker, &runtime.runtime, installation)?.preflight()?;
+    crate::installer_compose::require_version(&observation.compose_version)?;
+    crate::installer_hosting::select(crate::installer_hosting::prepare(None, None)?, &mut state)?;
+    crate::installer_rootless_storage_canary::qualify_installation(
+        docker,
+        installation,
+        &mut state,
+        &release.inventory,
+        &release.operator_sha256,
+    )?;
+    crate::installer_command::provision_runtime(
+        docker,
+        installation,
+        &installation
+            .join(DOWNLOADS)
+            .join("extracted/selfhost-prepared"),
+        &release.inventory,
+        &mut state,
+        crate::installer_command::RuntimeInvocation {
+            operator_sha: &release.operator_sha256,
+            completion: crate::installer_command::RuntimeCompletion::HoldIncomplete,
+        },
+        runtime.port_reservation,
+    )
 }
 
 struct PreparedRuntime {
@@ -354,7 +409,7 @@ struct PreparedRuntime {
     evidence: serde_json::Value,
     executable: PathBuf,
     executable_sha256: String,
-    _port_reservation: TcpListener,
+    port_reservation: TcpListener,
 }
 
 fn encode_preflight(
@@ -380,11 +435,17 @@ struct Initialization<T> {
     payload: T,
 }
 
+struct PublishedInstallation<T> {
+    state: InstallerState,
+    payload: T,
+    runtime: Option<PreparedRuntime>,
+}
+
 fn initialize_release(
     installation: &Path,
     args: &[String],
     preflight: impl FnOnce(&CheckedPlatformRelease) -> Result<Option<PreparedRuntime>>,
-) -> Result<()> {
+) -> Result<PublishedInstallation<CheckedPlatformRelease>> {
     initialize_with(
         installation,
         |retained| {
@@ -415,8 +476,8 @@ fn initialize_release(
 fn initialize_with<T>(
     installation: &Path,
     select: impl FnOnce(&Path) -> Result<Initialization<T>>,
-    prepare: impl FnOnce(&Path, T) -> Result<String>,
-) -> Result<()> {
+    prepare: impl FnOnce(&Path, &T) -> Result<String>,
+) -> Result<PublishedInstallation<T>> {
     const REFUSED: &str = "cannot publish prepared installation";
     publish_directory(installation, |work| {
         let parent = work.parent().ok_or(REFUSED)?;
@@ -440,17 +501,38 @@ fn initialize_with<T>(
             let creation = state.with_inspection(|view| view.read_evidence(CREATION_RECEIPT))?;
             let mut evidence = runtime.evidence.clone();
             evidence["creation_receipt_sha256"] = installer_release::sha256(&creation).into();
+            evidence["operator_sha256"] = runtime.executable_sha256.clone().into();
+            evidence["operator_size"] = std::fs::metadata(work.join("marty-deploy"))
+                .map_err(|_| "cannot inspect installed operator size")?
+                .len()
+                .into();
             let evidence = serde_json::to_vec(&evidence)
                 .map_err(|_| "cannot encode platform runtime preflight")?;
+            let inventory = work.join(RETAINED).join(PRODUCT_INVENTORY);
+            crate::installer_command::persist_signed(
+                &mut state,
+                &inventory,
+                PRODUCT_INVENTORY,
+                &read_private_record(&inventory)?,
+            )?;
             state.write_evidence(RUNTIME_PREFLIGHT, &evidence)?;
             Some(installer_release::sha256(&evidence))
         } else {
             None
         };
-        let validation_sha = prepare(&work.join(DOWNLOADS), selected.payload)?;
+        let downloads = work.join(DOWNLOADS);
+        let validation_sha = prepare(&downloads, &selected.payload)?;
+        if selected.runtime.is_some() {
+            let validation = read_private_record(&downloads.join(BUNDLE_VALIDATION))?;
+            state.write_evidence(BUNDLE_VALIDATION, &validation)?;
+        }
         state.record_platform_bundle_validation(validation_sha, preflight_digest)?;
         state.with_inspection(|view| view.require_path_binding(work))?;
-        Ok(())
+        Ok(PublishedInstallation {
+            state,
+            payload: selected.payload,
+            runtime: selected.runtime,
+        })
     })
 }
 
@@ -472,25 +554,34 @@ fn write_bundle_validation(directory: &Path, bytes: &[u8]) -> Result<()> {
 pub(super) fn check_installation(installation: &Path, stage: &str, gh: &str) -> Result<()> {
     check_installation_with(installation, |view, directory, digest| {
         let checked = reopen_with(directory, digest, stage, gh, check_platform_release)?;
-        if let Some(validation_digest) = view.journal().platform_bundle_validation_sha256() {
-            let downloads = installation.join(DOWNLOADS);
-            installer_prepare::verify_platform_payloads(
-                &checked.inventory,
-                &checked.tools,
-                &downloads,
-            )?;
-            let observation =
-                installer_prepare::platform_bundle_observation(&checked.inventory, &downloads)?;
-            let observed =
-                serde_json::to_vec(&observation).map_err(|_| "cannot encode bundle validation")?;
-            let retained = read_private_record(&downloads.join(BUNDLE_VALIDATION))?;
-            if retained != observed || installer_release::sha256(&retained) != validation_digest {
-                return Err("prepared application bundle differs from its journal binding".into());
-            }
-        }
+        verify_prepared_bundle(view, installation, &checked)?;
         verify_retained_runtime(view, installation, &checked.operator_sha256)?;
         Ok(checked.product)
     })
+}
+
+fn verify_prepared_bundle(
+    view: &LockedInspection,
+    installation: &Path,
+    checked: &CheckedPlatformRelease,
+) -> Result<()> {
+    if let Some(validation_digest) = view.journal().platform_bundle_validation_sha256() {
+        let downloads = installation.join(DOWNLOADS);
+        installer_prepare::verify_platform_payloads(
+            &checked.inventory,
+            &checked.tools,
+            &downloads,
+        )?;
+        let observation =
+            installer_prepare::platform_bundle_observation(&checked.inventory, &downloads)?;
+        let observed =
+            serde_json::to_vec(&observation).map_err(|_| "cannot encode bundle validation")?;
+        let retained = read_private_record(&downloads.join(BUNDLE_VALIDATION))?;
+        if retained != observed || installer_release::sha256(&retained) != validation_digest {
+            return Err("prepared application bundle differs from its journal binding".into());
+        }
+    }
+    Ok(())
 }
 
 fn verify_retained_runtime(
@@ -498,6 +589,17 @@ fn verify_retained_runtime(
     installation: &Path,
     expected_operator_sha: &str,
 ) -> Result<()> {
+    if let Some(operator) = bound_platform_operator(view)? {
+        if operator.0 != expected_operator_sha
+            || operator_digest(&installation.join("marty-deploy"))? != expected_operator_sha
+        {
+            return Err("retained platform runtime or operator differs from its binding".into());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn bound_platform_operator(view: &LockedInspection) -> Result<Option<(String, u64)>> {
     let journal = view.journal();
     if let Some(expected) = journal.platform_runtime_preflight_sha256() {
         let bytes = view.read_evidence(RUNTIME_PREFLIGHT)?;
@@ -510,12 +612,28 @@ fn verify_retained_runtime(
             || record["schema"] != "elevenid.platform-runtime-preflight/v1"
             || record["runtime"] != runtime
             || record["creation_receipt_sha256"] != installer_release::sha256(&creation)
-            || operator_digest(&installation.join("marty-deploy"))? != expected_operator_sha
         {
             return Err("retained platform runtime or operator differs from its binding".into());
         }
+        let digest = record["operator_sha256"]
+            .as_str()
+            .ok_or("bound platform operator digest missing")?;
+        let size = record["operator_size"]
+            .as_u64()
+            .ok_or("bound platform operator size missing")?;
+        if !regex::Regex::new(r"\A[0-9a-f]{64}\z")
+            .unwrap()
+            .is_match(digest)
+            || !(1..=512 * 1024 * 1024).contains(&size)
+        {
+            return Err("invalid bound platform operator identity".into());
+        }
+        return Ok(Some((digest.into(), size)));
     }
-    Ok(())
+    if journal.platform_selection_sha256().is_some() && journal.runtime().is_some() {
+        return Err("platform runtime preflight is absent".into());
+    }
+    Ok(None)
 }
 
 fn check_installation_with(
@@ -787,11 +905,26 @@ mod tests {
             },
         )
         .unwrap();
-        initialize_with(
+        let mut published = initialize_with(
             &installation,
             |directory| {
-                let (selection_digest, product) =
-                    publish(directory, |_| Ok((fixture(), product())))?;
+                let (selection_digest, product) = publish(directory, |work| {
+                    for name in [
+                        PRODUCT_INVENTORY,
+                        "installer-inventory.json.sigstore.json",
+                        "installer-inventory.json.provenance.jsonl",
+                    ] {
+                        OpenOptions::new()
+                            .create_new(true)
+                            .write(true)
+                            .mode(0o600)
+                            .open(work.join(name))
+                            .unwrap()
+                            .write_all(b"fixture")
+                            .unwrap();
+                    }
+                    Ok((fixture(), product()))
+                })?;
                 Ok(Initialization {
                     selection_digest,
                     product,
@@ -801,7 +934,7 @@ mod tests {
                         evidence,
                         executable,
                         executable_sha256: digest.clone(),
-                        _port_reservation: port,
+                        port_reservation: port,
                     }),
                 })
             },
@@ -811,7 +944,29 @@ mod tests {
             },
         )
         .unwrap();
+        assert_eq!(
+            published
+                .runtime
+                .as_ref()
+                .unwrap()
+                .port_reservation
+                .local_addr()
+                .unwrap()
+                .port(),
+            runtime.openbao_port
+        );
+        published
+            .state
+            .with_inspection(|view| {
+                view.require_path_binding(&installation)?;
+                verify_retained_runtime(view, &installation, &digest)
+            })
+            .unwrap();
+        published.state.advance(Phase::Provisioning).unwrap();
+        assert!(published.state.advance(Phase::Provisioned).is_err());
+        drop(published);
         let view = LockedInspection::open(&installation).unwrap();
+        assert_eq!(view.journal().phase(), Phase::Provisioning);
         assert_eq!(view.journal().runtime(), Some(&runtime));
         verify_retained_runtime(&view, &installation, &digest).unwrap();
         let installed_operator = installation.join("marty-deploy");

@@ -1237,7 +1237,7 @@ fn verified_records(
 /// container, and it leaves stopped helper containers for separate review.
 pub fn restore_interrupted(installation: &Path, dockerpath: &Path) -> Result<()> {
     crate::installer_command::require_rootless_process()?;
-    let mut maintenance = LockedMaintenance::open(installation)?;
+    let mut maintenance = LockedMaintenance::open_for_storage_canary_recovery(installation)?;
     let journal = maintenance.journal();
     require(journal.phase() == Phase::Verified)?;
     require_verified_scope(
@@ -1529,13 +1529,12 @@ pub fn restore_interrupted(installation: &Path, dockerpath: &Path) -> Result<()>
 fn require_verified_scope(view: &LockedInspection, operator_sha: &str) -> Result<()> {
     let j = view.journal();
     require(j.phase() == Phase::Verified)?;
+    let inventory = crate::installer_verify::read_product_inventory(view)?;
+    if j.platform_selection_sha256().is_some() {
+        let bound = crate::installer_verify::bound_platform_operator(view)?.ok_or(REFUSED)?;
+        return require(bound.0 == operator_sha);
+    }
     let bytes = view.read_evidence("installer-inventory.json")?;
-    require(format!("sha256:{}", sha(&bytes)) == j.identity().inventory_sha256)?;
-    let inventory = crate::installer_release::parse_inventory(&bytes)?;
-    require(
-        inventory.source_sha == j.identity().source_sha
-            && inventory.release_tag == j.identity().release_tag,
-    )?;
     match j.execution_scope() {
         ExecutionScope::CandidateTest(scope) => require(
             scope.inventory_sha256 == sha(&bytes)
@@ -1614,12 +1613,13 @@ pub(crate) fn require_completed(view: &LockedInspection) -> Result<BTreeMap<Stri
     binding.validate()?;
     require(binding.profile == crate::installer_state::RuntimeProfile::Rootless)?;
     let inventory_bytes = view.read_evidence("installer-inventory.json")?;
-    let inventory = crate::installer_release::parse_inventory(&inventory_bytes)?;
-    require(
-        format!("sha256:{}", sha(&inventory_bytes)) == journal.identity().inventory_sha256
-            && inventory.source_sha == journal.identity().source_sha
-            && inventory.release_tag == journal.identity().release_tag,
-    )?;
+    let inventory = crate::installer_verify::read_product_inventory(view)?;
+    let platform = crate::installer_verify::bound_platform_operator(view)?;
+    let operator = inventory.artifact("marty-deploy-linux-amd64")?;
+    let (operator_sha, operator_size) = platform
+        .as_ref()
+        .map(|(sha, size)| (sha.as_str(), *size))
+        .unwrap_or((&operator.sha256, operator.size));
     let mut source_evidence = match journal.execution_scope() {
         ExecutionScope::CandidateTest(scope) => {
             require(
@@ -1644,6 +1644,16 @@ pub(crate) fn require_completed(view: &LockedInspection) -> Result<BTreeMap<Stri
                 &inventory.artifact("marty-deploy-linux-amd64")?.sha256,
             )?
         }
+        ExecutionScope::Unclassified if platform.is_some() => {
+            let mut evidence = BTreeMap::new();
+            for name in [
+                "installer-inventory.json",
+                "platform-runtime-preflight.json",
+            ] {
+                evidence.insert(name.into(), sha(&view.read_evidence(name)?));
+            }
+            evidence
+        }
         _ => return Err(REFUSED.into()),
     };
     let records: BTreeMap<_, _> = COMPLETED_EVIDENCE
@@ -1667,7 +1677,7 @@ pub(crate) fn require_completed(view: &LockedInspection) -> Result<BTreeMap<Stri
             && intent.parent_name == format!("rootless-canary-{}", intent.canary_id.simple())
             && inventory.images.get("gateway") == Some(&intent.image)
             && inventory.images.get("signing-keys") == Some(&intent.image)
-            && inventory.artifact("marty-deploy-linux-amd64")?.sha256 == intent.operator_sha256
+            && operator_sha == intent.operator_sha256
             && id(intent.image_id.strip_prefix("sha256:").ok_or(REFUSED)?),
     )?;
     verify_pull_intent(&records[PULL_INTENT], &intent, &binding.docker_host)?;
@@ -1758,7 +1768,7 @@ pub(crate) fn require_completed(view: &LockedInspection) -> Result<BTreeMap<Stri
             && before.nlink() == 1
             && before.uid() == intent.host_uid
             && before.mode() & 0o7777 == 0o700
-            && before.len() == inventory.artifact("marty-deploy-linux-amd64")?.size,
+            && before.len() == operator_size,
     )?;
     let mut digest = Sha256::new();
     let count =
@@ -1838,8 +1848,7 @@ pub(crate) fn qualify_installation(
 ) -> Result<()> {
     state.require_live_phase(Phase::Verified)?;
     state.with_inspection(|view| require_verified_scope(view, operator_sha))?;
-    let persisted = state.with_inspection(|v| v.read_evidence("installer-inventory.json"))?;
-    require(crate::installer_release::parse_inventory(&persisted)? == *inventory)?;
+    require(state.with_inspection(crate::installer_verify::read_product_inventory)? == *inventory)?;
     let binding = state.journal().runtime().ok_or(REFUSED)?.clone();
     require(binding.profile == crate::installer_state::RuntimeProfile::Rootless)?;
     let docker = DockerRunner::from_binding(dockerpath, &binding, installation)?;

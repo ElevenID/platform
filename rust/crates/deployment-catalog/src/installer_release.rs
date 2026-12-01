@@ -667,6 +667,16 @@ pub fn parse_inventory(bytes: &[u8]) -> Result<Inventory> {
     parse_inventory_for(bytes, REPOSITORY)
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn parse_platform_product_inventory(bytes: &[u8]) -> Result<Inventory> {
+    let record = decode(bytes, MAX_RECORD)?;
+    match record["repository"].as_str() {
+        Some(REPOSITORY) => parse_inventory_for(bytes, REPOSITORY),
+        Some(APPLICATION_REPOSITORY) => parse_inventory_for(bytes, APPLICATION_REPOSITORY),
+        _ => Err("unsupported platform product repository".into()),
+    }
+}
+
 fn parse_inventory_for(bytes: &[u8], repository: &str) -> Result<Inventory> {
     let inv: Inventory = typed(decode(bytes, MAX_RECORD)?)?;
     require(

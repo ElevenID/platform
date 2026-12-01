@@ -361,7 +361,7 @@ impl Journal {
             .is_some_and(|value| {
                 !matches!(
                     (self.phase, self.platform_bundle_validation_sha256.is_some()),
-                    (Phase::Initialized, false) | (Phase::Verified, true)
+                    (Phase::Initialized, false) | (Phase::Verified | Phase::Provisioning, true)
                 ) || self
                     .runtime
                     .as_ref()
@@ -369,6 +369,7 @@ impl Journal {
                     || (self.phase == Phase::Verified
                         && self.runtime.is_some()
                             != self.platform_runtime_preflight_sha256.is_some())
+                    || (self.phase == Phase::Provisioning && self.runtime.is_none())
                     || !matches!(self.scope, ExecutionScope::Unclassified)
                     || value.len() != 64
                     || !value
@@ -396,7 +397,7 @@ impl Journal {
             .as_ref()
             .is_some_and(|digest| {
                 self.platform_selection_sha256.is_none()
-                    || self.phase != Phase::Verified
+                    || !matches!(self.phase, Phase::Verified | Phase::Provisioning)
                     || self.runtime.is_none()
                     || digest.len() != 64
                     || !digest
@@ -1134,6 +1135,20 @@ pub(crate) struct LockedMaintenance {
 impl LockedMaintenance {
     pub(crate) fn open(path: &Path) -> Result<Self> {
         Self::new(LockedInspection::open(path)?)
+    }
+
+    pub(crate) fn open_for_storage_canary_recovery(path: &Path) -> Result<Self> {
+        let inspection = LockedInspection::open(path)?;
+        let journal = inspection.journal();
+        if journal.platform_runtime_preflight_sha256().is_some()
+            && journal.phase() == Phase::Verified
+        {
+            return Ok(Self {
+                inspection,
+                poisoned: false,
+            });
+        }
+        Self::new(inspection)
     }
     pub(crate) fn open_waiting(path: &Path, wait: Duration) -> Result<Option<Self>> {
         LockedInspection::open_with_lock_wait(path, Some(wait))?
@@ -2863,8 +2878,12 @@ impl InstallerState {
         if read(&self.directory)? != self.journal {
             return Err("installation journal changed unexpectedly".into());
         }
-        if self.journal.platform_selection_sha256().is_some() {
-            return Err("platform release requires a qualified runtime before provisioning".into());
+        if self.journal.platform_selection_sha256().is_some()
+            && (next != Phase::Provisioning
+                || self.journal.platform_runtime_preflight_sha256().is_none()
+                || self.creation.is_none())
+        {
+            return Err("platform provisioning requires fresh verified runtime custody".into());
         }
         if next == Phase::Ready && !matches!(self.journal.scope, ExecutionScope::Unclassified) {
             return Err("test execution requires external runtime qualification; installation Ready is not granted".into());
@@ -2881,6 +2900,7 @@ impl InstallerState {
         let mut journal = self.journal.clone();
         journal.phase = next;
         journal.revision += 1;
+        journal.validate()?;
         self.persist(&journal)?;
         self.journal = journal;
         Ok(())

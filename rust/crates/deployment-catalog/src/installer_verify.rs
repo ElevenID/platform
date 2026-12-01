@@ -18,6 +18,26 @@ use std::{
 
 #[path = "installer_platform_release_retention.rs"]
 mod platform_release_retention;
+pub(crate) use platform_release_retention::bound_platform_operator;
+
+pub(crate) fn read_product_inventory(
+    view: &crate::installer_state::LockedInspection,
+) -> Result<release::Inventory> {
+    let journal = view.journal();
+    let bytes = view.read_evidence("installer-inventory.json")?;
+    let inventory = if journal.platform_selection_sha256().is_some() {
+        release::parse_platform_product_inventory(&bytes)?
+    } else {
+        release::parse_inventory(&bytes)?
+    };
+    if format!("sha256:{}", release::sha256(&bytes)) != journal.identity().inventory_sha256
+        || inventory.source_sha != journal.identity().source_sha
+        || inventory.release_tag != journal.identity().release_tag
+    {
+        return Err("retained product inventory differs from the journal".into());
+    }
+    Ok(inventory)
+}
 
 pub type Result<T> = std::result::Result<T, String>;
 const COSIGN_SHA: &str = "424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa";
@@ -274,6 +294,19 @@ pub fn verify_platform_release(args: &[String]) -> Result<()> {
         }
         _ => check_platform_release(args).map(|_| ()),
     }
+}
+
+pub fn install_platform_rootless(args: &[String]) -> Result<()> {
+    let [installation, docker, host, engine, inputs @ ..] = args else {
+        return Err("platform installation requires its destination, rootless engine and exact release selection".into());
+    };
+    platform_release_retention::install_rootless(
+        Path::new(installation),
+        Path::new(docker),
+        host,
+        engine,
+        inputs,
+    )
 }
 
 #[derive(Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
