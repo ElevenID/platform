@@ -28,6 +28,30 @@ def test_portable_candidate_archive_is_exact(tmp_path, product):
     assert len(result["images"]) == (4 if product == "marty-server" else 1)
 
 
+@pytest.mark.parametrize("product", ["marty-server", "marty-console"])
+def test_producer_repository_matches_package_and_plan(tmp_path, product):
+    legacy = "ElevenID/marty-ui"
+    application = "ElevenID/application"
+    verify = VERIFIER["verify"]
+
+    archive, checksum = candidate(tmp_path, product)
+    inputs = (archive, checksum, product, "123", "2", "a" * 40)
+    assert verify(*inputs) == verify(*inputs, producer_repository=legacy)
+    with pytest.raises(ValueError, match="source or producer"):
+        verify(*inputs, producer_repository=application)
+
+    write_candidate(tmp_path, product, repository=application)
+    with pytest.raises(ValueError, match="source or producer"):
+        verify(*inputs)
+    assert verify(*inputs, producer_repository=application)["result"] == "pass"
+    with pytest.raises(ValueError, match="unknown product producer repository"):
+        verify(*inputs, producer_repository="ElevenID/platform")
+
+    write_candidate(tmp_path, product, repository=application, plan_repository=legacy)
+    with pytest.raises(ValueError, match="build plan differs from package identity"):
+        verify(*inputs, producer_repository=application)
+
+
 def test_changed_checksum_or_source_blocks_verification(tmp_path):
     archive, checksum = candidate(tmp_path, "marty-console")
     with pytest.raises(ValueError, match="source or producer"):

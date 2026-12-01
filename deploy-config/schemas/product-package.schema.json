@@ -12,7 +12,7 @@
     "tag": {"type": "string"},
     "source": {
       "type": "object", "additionalProperties": false, "required": ["repository", "commit"],
-      "properties": {"repository": {"const": "ElevenID/marty-ui"}, "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"}}
+      "properties": {"repository": {"enum": ["ElevenID/marty-ui", "ElevenID/application"]}, "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"}}
     },
     "api": {
       "type": "object", "additionalProperties": false, "required": ["http", "mip"],

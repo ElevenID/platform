@@ -10,14 +10,17 @@ import tarfile
 from pathlib import Path
 
 
-def write_candidate(root: Path, product: str, *, runtime_count: int = 36) -> tuple[Path, Path, Path]:
+def write_candidate(
+    root: Path, product: str, *, runtime_count: int = 36,
+    repository: str = "ElevenID/marty-ui", plan_repository: str | None = None,
+) -> tuple[Path, Path, Path]:
     roles = ("keycloak", "migrations", "openbao-didcomm", "services") if product == "marty-server" else ("ui",)
     version = "0.1.0"
     tag = ("server-v" if product == "marty-server" else "console-v") + version
     runtime = ({f"fixture-{index}.txt": b"synthetic runtime fixture\n" for index in range(runtime_count)}
                if product == "marty-server" else {})
     plan = {
-        "schema": "marty.product-build-plan/v1", "repository": "ElevenID/marty-ui",
+        "schema": "marty.product-build-plan/v1", "repository": repository if plan_repository is None else plan_repository,
         "source_sha": "a" * 40, "product": product, "version": version, "tag": tag,
         "qualification": "unqualified",
         "images": [{"role": role, "image": f"ghcr.io/elevenid/{product}/{role}"} for role in roles],
@@ -27,7 +30,7 @@ def write_candidate(root: Path, product: str, *, runtime_count: int = 36) -> tup
     }
     package = {
         "schema": "marty.product-package/v1", "product": product, "version": version, "tag": tag,
-        "source": {"repository": "ElevenID/marty-ui", "commit": "a" * 40},
+        "source": {"repository": repository, "commit": "a" * 40},
         "api": {"http": "v1", "mip": "0.5.0"}, "platforms": ["linux/amd64"],
         "images": [{"role": role, "uri": f"ghcr.io/elevenid/{product}/{role}",
                     "digest": "sha256:" + "e" * 64, "platform": "linux/amd64"} for role in roles],

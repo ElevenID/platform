@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import re
 
+LEGACY_PRODUCT_REPOSITORY = "ElevenID/marty-ui"
+PRODUCT_REPOSITORIES = (LEGACY_PRODUCT_REPOSITORY, "ElevenID/application")
+
 PRODUCTS = {
     "marty-server": ("server-v", {"services", "migrations", "openbao-didcomm", "keycloak"}),
     "marty-console": ("console-v", {"ui"}),
@@ -21,7 +24,10 @@ def require(condition: bool, message: str) -> None:
         raise ValueError(message)
 
 
-def package_images(package: dict) -> dict[str, str]:
+def package_images(
+    package: dict, *, producer_repository: str = LEGACY_PRODUCT_REPOSITORY
+) -> dict[str, str]:
+    require(producer_repository in PRODUCT_REPOSITORIES, "unknown product producer repository")
     require(
         package.get("schema") == "marty.product-package/v1",
         "product package schema is invalid",
@@ -39,7 +45,7 @@ def package_images(package: dict) -> dict[str, str]:
     )
     source = package.get("source", {})
     require(
-        source.get("repository") == "ElevenID/marty-ui"
+        source.get("repository") == producer_repository
         and SHA.fullmatch(str(source.get("commit"))) is not None,
         "product source is invalid",
     )

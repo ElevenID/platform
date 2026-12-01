@@ -120,6 +120,28 @@ def test_console_cli_is_independent_and_requires_an_origin(tmp_path):
     }}
 
 
+def test_console_cli_requires_explicit_application_producer(tmp_path):
+    selected = package("marty-console", "console-v", ["ui"])
+    selected["source"]["repository"] = "ElevenID/application"
+    package_path = tmp_path / "package.json"
+    package_path.write_text(json.dumps(selected), encoding="utf-8")
+    output = tmp_path / "output.json"
+    command = [
+        sys.executable, str(SCRIPT), "--package", str(package_path),
+        "--output", str(output), "--server-origin", "https://api.example.test",
+    ]
+
+    result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode != 0
+    assert "product source is invalid" in result.stderr
+    assert not output.exists()
+
+    subprocess.run(command + ["--producer-repository", "ElevenID/application"], cwd=tmp_path, check=True)
+    assert json.loads(output.read_bytes())["services"]["console"]["image"] == (
+        f"ghcr.io/elevenid/marty-console/ui@{DIGEST}"
+    )
+
+
 def prepare_runtime(root, selected, layout):
     entries = []
     for relative in sorted(layout):

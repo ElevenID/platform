@@ -16,6 +16,8 @@ PACKAGE = runpy.run_path(str(Path(__file__).with_name("product_package_identity.
 EVIDENCE = runpy.run_path(str(Path(__file__).with_name("product_evidence_intake.py")))
 PINNED_IMAGE = PACKAGE["PINNED_IMAGE"]
 package_images = PACKAGE["package_images"]
+LEGACY_PRODUCT_REPOSITORY = PACKAGE["LEGACY_PRODUCT_REPOSITORY"]
+PRODUCT_REPOSITORIES = PACKAGE["PRODUCT_REPOSITORIES"]
 require = PACKAGE["require"]
 SHARED_SERVICES = {
     "revocation-profile-migrate": "revocation_profile",
@@ -201,9 +203,10 @@ def reject_retired_provider_worker(services: dict) -> None:
 
 
 def server_composition(
-    base: dict, package: dict, runtime_dir: Path | None = None, *, build_plan: dict | None = None
+    base: dict, package: dict, runtime_dir: Path | None = None, *, build_plan: dict | None = None,
+    producer_repository: str = LEGACY_PRODUCT_REPOSITORY,
 ) -> dict:
-    images = package_images(package)
+    images = package_images(package, producer_repository=producer_repository)
     require(
         package["product"] == "marty-server",
         "server composition requires the server package",
@@ -317,8 +320,11 @@ def server_composition(
     return result
 
 
-def console_composition(package: dict, origin: str, port: int = 3002) -> dict:
-    images = package_images(package)
+def console_composition(
+    package: dict, origin: str, port: int = 3002, *,
+    producer_repository: str = LEGACY_PRODUCT_REPOSITORY,
+) -> dict:
+    images = package_images(package, producer_repository=producer_repository)
     require(
         package["product"] == "marty-console",
         "console composition requires the console package",
@@ -359,6 +365,8 @@ def console_composition(package: dict, origin: str, port: int = 3002) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package", type=Path, required=True)
+    parser.add_argument("--producer-repository", choices=PRODUCT_REPOSITORIES,
+                        default=LEGACY_PRODUCT_REPOSITORY)
     parser.add_argument("--base", type=Path)
     parser.add_argument("--runtime-dir", type=Path)
     parser.add_argument("--build-plan", type=Path, help="Bind the packaged server runtime to its verified v1 build plan")
@@ -378,6 +386,7 @@ def main() -> None:
         result = server_composition(
             json.loads(args.base.read_bytes()), package, args.runtime_dir,
             build_plan=EVIDENCE["read_json"](args.build_plan) if args.build_plan is not None else None,
+            producer_repository=args.producer_repository,
         )
     else:
         require(
@@ -385,7 +394,9 @@ def main() -> None:
             and args.server_origin is not None,
             "console composition needs only a public server origin",
         )
-        result = console_composition(package, args.server_origin, args.console_port)
+        result = console_composition(
+            package, args.server_origin, args.console_port, producer_repository=args.producer_repository
+        )
     args.output.write_text(
         json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="utf-8"
     )
