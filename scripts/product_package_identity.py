@@ -9,6 +9,7 @@ import re
 
 LEGACY_PRODUCT_REPOSITORY = "ElevenID/marty-ui"
 PRODUCT_REPOSITORIES = (LEGACY_PRODUCT_REPOSITORY, "ElevenID/application")
+PRODUCT_REPOSITORY_ID = "1140864197"
 
 PRODUCTS = {
     "marty-server": ("server-v", {"services", "migrations", "openbao-didcomm", "keycloak"}),

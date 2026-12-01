@@ -16,6 +16,9 @@ import runpy
 from pathlib import Path
 
 PACKAGE = runpy.run_path(str(Path(__file__).with_name("product_package_identity.py")))
+LEGACY_PRODUCT_REPOSITORY = PACKAGE["LEGACY_PRODUCT_REPOSITORY"]
+PRODUCT_REPOSITORIES = PACKAGE["PRODUCT_REPOSITORIES"]
+
 SHA256 = re.compile(r"sha256:[0-9a-f]{64}\Z")
 RUN_ID = re.compile(r"[1-9][0-9]*\Z")
 CHECKS = {"payload", "provenance", "sbom", "cross_host"}
@@ -58,7 +61,8 @@ def read_json(path: Path) -> dict:
     return value
 
 
-def candidate_identity(package: dict, package_digest: str, archive_digest: str) -> dict:
+def candidate_identity(package: dict, package_digest: str, archive_digest: str, *,
+                       producer_repository: str = LEGACY_PRODUCT_REPOSITORY) -> dict:
     require(
         set(package) == {
             "schema", "product", "version", "tag", "source", "api", "platforms",
@@ -69,7 +73,7 @@ def candidate_identity(package: dict, package_digest: str, archive_digest: str) 
         and SHA256.fullmatch(package["build_plan_sha256"]) is not None,
         "candidate package fields changed",
     )
-    PACKAGE["package_images"](package)
+    PACKAGE["package_images"](package, producer_repository=producer_repository)
     require(
         package.get("qualification") == "unqualified"
         and package.get("support_state") == "experimental",
@@ -102,21 +106,26 @@ def bind_report(
     archive_path: Path,
     report_path: Path,
     expected_report_sha256: str,
+    *,
+    producer_repository: str = LEGACY_PRODUCT_REPOSITORY,
+    verifier_repository: str = LEGACY_PRODUCT_REPOSITORY,
 ) -> dict:
     """Return a pending record only for a passing, exact-identity report."""
+    require(verifier_repository in PRODUCT_REPOSITORIES, "unknown product verifier repository")
     require(SHA256.fullmatch(expected_report_sha256) is not None, "trusted report digest is invalid")
     require(archive_path.is_file() and not archive_path.is_symlink(), "candidate archive must be a regular file")
     package = read_json(package_path)
     report = read_json(report_path)
     report_digest = file_digest(report_path)
     require(report_digest == expected_report_sha256, "report checksum differs from trusted input")
-    candidate = candidate_identity(package, file_digest(package_path), file_digest(archive_path))
+    candidate = candidate_identity(package, file_digest(package_path), file_digest(archive_path),
+                                   producer_repository=producer_repository)
     require(set(report) == {"schema", "candidate", "verification", "checks", "result"}, "verification report fields changed")
     require(report["schema"] == "marty.product-artifact-verification/v1", "verification report schema changed")
     require(report["candidate"] == candidate, "verification report does not cover the exact candidate")
     verification = report["verification"]
     require(isinstance(verification, dict) and set(verification) == {"repository", "workflow", "run_id", "run_attempt", "conclusion"}, "verification run fields changed")
-    require(verification["repository"] == "ElevenID/marty-ui", "verification repository changed")
+    require(verification["repository"] == verifier_repository, "verification repository changed")
     require(isinstance(verification["workflow"], str) and re.fullmatch(r"\.github/workflows/[A-Za-z0-9][A-Za-z0-9._-]*\.ya?ml", verification["workflow"]) is not None, "verification workflow identity is invalid")
     require(all(isinstance(verification[key], str) and RUN_ID.fullmatch(verification[key]) for key in ("run_id", "run_attempt")), "verification run identity is invalid")
     require(verification["conclusion"] == "success", "verification workflow did not pass")
@@ -135,13 +144,16 @@ def bind_report(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--producer-repository", choices=PRODUCT_REPOSITORIES, default=LEGACY_PRODUCT_REPOSITORY)
+    parser.add_argument("--verifier-repository", choices=PRODUCT_REPOSITORIES, default=LEGACY_PRODUCT_REPOSITORY)
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--archive", type=Path, required=True)
     parser.add_argument("--verification-report", type=Path, required=True)
     parser.add_argument("--trusted-report-sha256", required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    result = bind_report(args.package, args.archive, args.verification_report, args.trusted_report_sha256)
+    result = bind_report(args.package, args.archive, args.verification_report, args.trusted_report_sha256,
+                         producer_repository=args.producer_repository, verifier_repository=args.verifier_repository)
     with args.output.open("x", encoding="utf-8", newline="\n") as output:
         json.dump(result, output, sort_keys=True, indent=2)
         output.write("\n")

@@ -22,14 +22,15 @@ def sha(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-def fixture(tmp_path: Path, product: str) -> tuple[Path, Path, Path, dict]:
+def fixture(tmp_path: Path, product: str, *, producer_repository="ElevenID/marty-ui",
+            verifier_repository="ElevenID/marty-ui") -> tuple[Path, Path, Path, dict]:
     prefix = "server-v" if product == "marty-server" else "console-v"
     package = {
         "schema": "marty.product-package/v1",
         "product": product,
         "version": "0.1.0",
         "tag": prefix + "0.1.0",
-        "source": {"repository": "ElevenID/marty-ui", "commit": "a" * 40},
+        "source": {"repository": producer_repository, "commit": "a" * 40},
         "api": {"http": "v1", "mip": "0.5.0"},
         "images": [
             {
@@ -68,7 +69,7 @@ def fixture(tmp_path: Path, product: str) -> tuple[Path, Path, Path, dict]:
         "schema": "marty.product-artifact-verification/v1",
         "candidate": candidate,
         "verification": {
-            "repository": "ElevenID/marty-ui",
+            "repository": verifier_repository,
             "workflow": ".github/workflows/product-verification.yml",
             "run_id": "456",
             "run_attempt": "1",
@@ -123,6 +124,21 @@ def test_intake_accepts_portable_candidate_manifest_and_archive(tmp_path, produc
     record = INTAKE["bind_report"](package_path, archive, report_path, sha(report_path.read_bytes()))
     assert record["candidate"]["images"] == report["candidate"]["images"]
     assert record["state"] == "pending_authenticated_promotion"
+
+
+@pytest.mark.parametrize("producer_repository", ["ElevenID/marty-ui", "ElevenID/application"])
+def test_intake_preserves_producer_and_verifier_as_separate_identities(tmp_path, producer_repository):
+    verifier_repository = "ElevenID/application"
+    package, archive, report, _ = fixture(
+        tmp_path, "marty-console", producer_repository=producer_repository, verifier_repository=verifier_repository
+    )
+    inputs = (package, archive, report, sha(report.read_bytes()))
+    bind = INTAKE["bind_report"]
+    with pytest.raises(ValueError, match="verification repository changed"):
+        bind(*inputs, producer_repository=producer_repository)
+    result = bind(*inputs, producer_repository=producer_repository, verifier_repository=verifier_repository)
+    assert result["candidate"]["source"]["repository"] == producer_repository
+    assert result["verification"]["repository"] == verifier_repository
 
 
 def test_cli_writes_pending_record_without_overwriting_it(tmp_path):
