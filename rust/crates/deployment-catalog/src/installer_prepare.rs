@@ -9,14 +9,20 @@
 
 use crate::{
     installer_artifacts,
+    installer_bundle::{validate_bundle, ValidatedBundle},
     installer_fetch::GitHubReleaseFetcher,
     installer_release::{self as release, Channel, Inventory},
-    installer_verify::{read_private_record, VerificationTools},
+    installer_verify::{check_private_asset, read_private_record, VerificationTools},
 };
 use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+const PLATFORM_PRODUCT_PAYLOADS: [&str; 2] = [
+    "prepared-selfhost-images.json",
+    "prepared-selfhost-bundle.zip",
+];
 
 pub struct PreparedRelease {
     pub inventory: Inventory,
@@ -55,18 +61,7 @@ async fn fetch_verified_payloads(
         "prepared-selfhost-images.json",
         "prepared-selfhost-bundle.zip",
     ] {
-        let artifact = inventory.artifact(name)?;
-        let path = download_dir.join(name);
-        fetcher
-            .fetch_verified(
-                &inventory.release_tag,
-                name,
-                &path,
-                artifact.size,
-                &artifact.sha256,
-            )
-            .await?;
-        sidecars(fetcher, &inventory.release_tag, name, download_dir).await?;
+        let path = fetch_payload(fetcher, download_dir, inventory, name).await?;
         let hash = tools.verify(
             &path,
             workflow,
@@ -74,14 +69,142 @@ async fn fetch_verified_payloads(
             inventory.build_run_id,
             inventory.build_run_attempt,
         )?;
-        if hash != artifact.sha256 {
+        if hash != inventory.artifact(name)?.sha256 {
             return Err("verified artifact differs from signed inventory".into());
         }
     }
+    extract_payload(download_dir, inventory)
+}
+
+async fn fetch_payload(
+    fetcher: &GitHubReleaseFetcher,
+    directory: &Path,
+    inventory: &Inventory,
+    name: &str,
+) -> Result<PathBuf, String> {
+    let artifact = inventory.artifact(name)?;
+    let path = directory.join(name);
+    fetcher
+        .fetch_verified(
+            &inventory.release_tag,
+            name,
+            &path,
+            artifact.size,
+            &artifact.sha256,
+        )
+        .await?;
+    sidecars(fetcher, &inventory.release_tag, name, directory).await?;
+    Ok(path)
+}
+
+fn extract_payload(directory: &Path, inventory: &Inventory) -> Result<PathBuf, String> {
     installer_artifacts::extract_bundle(
-        &download_dir.join("prepared-selfhost-bundle.zip"),
-        &download_dir.join("extracted"),
+        &directory.join("prepared-selfhost-bundle.zip"),
+        &directory.join("extracted"),
         &inventory.artifact("prepared-selfhost-bundle.zip")?.sha256,
+    )
+}
+
+/// Download only the product payloads chosen by the authenticated application inventory.
+pub(crate) async fn prepare_platform_product(
+    inventory: &Inventory,
+    tools: &VerificationTools,
+    directory: &Path,
+) -> Result<ValidatedBundle, String> {
+    let fetcher = GitHubReleaseFetcher::for_product(&inventory.repository)?;
+    for name in PLATFORM_PRODUCT_PAYLOADS {
+        fetch_payload(&fetcher, directory, inventory, name).await?;
+    }
+    validate_downloaded_platform_product(inventory, tools, directory)
+}
+
+fn validate_downloaded_platform_product(
+    inventory: &Inventory,
+    tools: &VerificationTools,
+    directory: &Path,
+) -> Result<ValidatedBundle, String> {
+    verify_platform_payloads(inventory, tools, directory)?;
+    extract_payload(directory, inventory)?;
+    platform_bundle_observation(inventory, directory)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{env, fs, os::unix::fs::PermissionsExt};
+
+    #[test]
+    #[ignore = "requires the CI qualification step's authenticated immutable release and pinned tools"]
+    fn authentic_application_bundle_prepares_without_runtime() {
+        let assets = PathBuf::from(env::var_os("MARTY_OPERATOR_TEST_RELEASE_ASSETS").unwrap());
+        let receipt = PathBuf::from(env::var_os("MARTY_OPERATOR_PRODUCT_INPUTS_DIR").unwrap());
+        let digest = env::var("MARTY_OPERATOR_PRODUCT_INPUTS_SHA256").unwrap();
+        let gh = PathBuf::from(env::var_os("MARTY_OPERATOR_TEST_GH").unwrap());
+        let stage = PathBuf::from(env::var_os("MARTY_OPERATOR_TEST_VERIFIER_STAGE").unwrap());
+        let tools = VerificationTools::new(&stage, &gh).unwrap();
+        let inventory_path = assets.join("installer-inventory.json");
+        let inventory_bytes = read_private_record(&inventory_path).unwrap();
+        let inventory = release::bind_operator_product(
+            &fs::read(receipt.join("operator-product-inputs.json")).unwrap(),
+            &digest,
+            &inventory_bytes,
+        )
+        .unwrap();
+        assert_eq!(
+            tools
+                .verify_product_asset(&inventory_path, &inventory)
+                .unwrap(),
+            release::sha256(&inventory_bytes)
+        );
+        let output = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(&stage)
+            .unwrap();
+        for payload in PLATFORM_PRODUCT_PAYLOADS {
+            for suffix in ["", ".sigstore.json", ".provenance.jsonl"] {
+                let name = format!("{payload}{suffix}");
+                fs::copy(assets.join(&name), output.path().join(&name)).unwrap();
+            }
+        }
+        let observation =
+            validate_downloaded_platform_product(&inventory, &tools, output.path()).unwrap();
+        let retained = platform_bundle_observation(&inventory, output.path()).unwrap();
+        assert_eq!(
+            serde_json::to_value(observation).unwrap(),
+            serde_json::to_value(&retained).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(retained).unwrap()["runtime_observed"],
+            false
+        );
+    }
+}
+
+pub(crate) fn verify_platform_payloads(
+    inventory: &Inventory,
+    tools: &VerificationTools,
+    directory: &Path,
+) -> Result<(), String> {
+    for name in PLATFORM_PRODUCT_PAYLOADS {
+        let artifact = inventory.artifact(name)?;
+        let path = directory.join(name);
+        check_private_asset(&path, &artifact.sha256, artifact.size)?;
+        if tools.verify_product_asset(&path, inventory)? != artifact.sha256 {
+            return Err("platform product payload differs from signed inventory".into());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn platform_bundle_observation(
+    inventory: &Inventory,
+    directory: &Path,
+) -> Result<ValidatedBundle, String> {
+    let lock = read_private_record(&directory.join("prepared-selfhost-images.json"))?;
+    validate_bundle(
+        &directory.join("extracted/selfhost-prepared"),
+        inventory,
+        &lock,
     )
 }
 

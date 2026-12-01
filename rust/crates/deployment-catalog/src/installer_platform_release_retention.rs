@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     installer_host_fs::{self as host_fs, RenameMode},
-    installer_release,
+    installer_prepare, installer_release,
     installer_runtime::private_parent,
     installer_state::{Identity, InstallerState, LockedInspection},
 };
@@ -26,6 +26,8 @@ use std::{
 const SCHEMA: &str = "elevenid.retained-platform-installation-release/v1";
 const RECORD: &str = "selection.json";
 const RETAINED: &str = "retained-release";
+const DOWNLOADS: &str = "downloads";
+const BUNDLE_VALIDATION: &str = "bundle-validation.json";
 const OPERATOR: &str = "marty-deploy-linux-amd64";
 const OPERATOR_INVENTORY: &str = "platform-operator-inventory.json";
 const PRODUCT_INPUTS: &str = "operator-product-inputs.json";
@@ -72,7 +74,10 @@ pub(super) fn retain(destination: &Path, args: &[String]) -> Result<String> {
     retain_selection(destination, args).map(|(digest, _)| digest)
 }
 
-fn retain_selection(destination: &Path, args: &[String]) -> Result<(String, Identity)> {
+fn retain_selection(
+    destination: &Path,
+    args: &[String],
+) -> Result<(String, CheckedPlatformRelease)> {
     let [source, stage, gh, commit, tag, run, attempt, inputs, product_inventory, product_admission, platform_admission] =
         args
     else {
@@ -119,7 +124,7 @@ fn retain_selection(destination: &Path, args: &[String]) -> Result<(String, Iden
             MAX_RECORD,
         )?;
         let args = verifier_args(directory, stage, gh, [commit, tag, run, attempt, inputs])?;
-        let verified = check_platform_release(&args)?;
+        let (authorities, verified) = check_platform_release(&args)?;
         Ok((
             Selection {
                 schema: SCHEMA.into(),
@@ -128,9 +133,9 @@ fn retain_selection(destination: &Path, args: &[String]) -> Result<(String, Iden
                 platform_run_id: run.clone(),
                 platform_run_attempt: attempt.clone(),
                 product_inputs_sha256: inputs.clone(),
-                authorities: verified.digests,
+                authorities,
             },
-            verified.product,
+            verified,
         ))
     })
 }
@@ -259,13 +264,13 @@ pub(super) fn reopen(directory: &Path, digest: &str, stage: &str, gh: &str) -> R
     reopen_with(directory, digest, stage, gh, check_platform_release).map(|_| ())
 }
 
-fn reopen_with(
+fn reopen_with<T>(
     directory: &Path,
     digest: &str,
     stage: &str,
     gh: &str,
-    verify: impl FnOnce(&[String]) -> Result<CheckedPlatformRelease>,
-) -> Result<Identity> {
+    verify: impl FnOnce(&[String]) -> Result<(PlatformReleaseDigests, T)>,
+) -> Result<T> {
     const REFUSED: &str = "retained release evidence changed";
     private_parent(directory)?;
     let held = host_fs::directory(directory, REFUSED)?;
@@ -282,43 +287,100 @@ fn reopen_with(
             &selected.product_inputs_sha256,
         ],
     )?;
-    let checked = verify(&args)?;
-    if checked.digests != selected.authorities {
+    let (digests, checked) = verify(&args)?;
+    if digests != selected.authorities {
         return Err(REFUSED.into());
     }
     host_fs::require_directory_binding(directory, &held, REFUSED)?;
     read_selection(directory, digest)?;
-    Ok(checked.product)
+    Ok(checked)
 }
 
 pub(super) fn initialize(installation: &Path, args: &[String]) -> Result<()> {
-    initialize_with(installation, |path| retain_selection(path, args))
+    initialize_with(installation, |retained, downloads| {
+        let (selection_digest, release) = retain_selection(retained, args)?;
+        let executor = tokio::runtime::Runtime::new()
+            .map_err(|_| "cannot start product preparation runtime")?;
+        let validated = executor.block_on(installer_prepare::prepare_platform_product(
+            &release.inventory,
+            &release.tools,
+            downloads,
+        ))?;
+        let bytes =
+            serde_json::to_vec(&validated).map_err(|_| "cannot encode bundle validation")?;
+        write_bundle_validation(downloads, &bytes)?;
+        Ok((
+            selection_digest,
+            release.product,
+            installer_release::sha256(&bytes),
+        ))
+    })
 }
 
 fn initialize_with(
     installation: &Path,
-    retain: impl FnOnce(&Path) -> Result<(String, Identity)>,
+    prepare: impl FnOnce(&Path, &Path) -> Result<(String, Identity, String)>,
 ) -> Result<()> {
-    const REFUSED: &str = "cannot publish initialized installation";
+    const REFUSED: &str = "cannot publish prepared installation";
     publish_directory(installation, |work| {
-        let staged = work.parent().ok_or(REFUSED)?.join(RETAINED);
-        let (sha, product) = retain(&staged)?;
-        let state = InstallerState::create_platform_initialized(work, product, sha)?;
-        move_directory(&staged, &work.join(RETAINED))?;
+        let parent = work.parent().ok_or(REFUSED)?;
+        let retained = parent.join(RETAINED);
+        let downloads = parent.join(DOWNLOADS);
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&downloads)
+            .map_err(|_| REFUSED)?;
+        let (sha, product, validation_sha) = prepare(&retained, &downloads)?;
+        let mut state = InstallerState::create_platform_initialized(work, product, sha)?;
+        move_directory(&retained, &work.join(RETAINED))?;
+        move_directory(&downloads, &work.join(DOWNLOADS))?;
+        state.record_platform_bundle_validation(validation_sha)?;
         state.with_inspection(|view| view.require_path_binding(work))?;
         Ok(())
     })
 }
 
+fn write_bundle_validation(directory: &Path, bytes: &[u8]) -> Result<()> {
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(directory.join(BUNDLE_VALIDATION))
+        .map_err(|_| "cannot retain bundle validation")?;
+    file.write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|_| "cannot retain bundle validation")?;
+    host_fs::directory(directory, "cannot bind bundle validation directory")?
+        .sync_all()
+        .map_err(|_| "cannot retain bundle validation directory".into())
+}
+
 pub(super) fn check_installation(installation: &Path, stage: &str, gh: &str) -> Result<()> {
-    check_installation_with(installation, |directory, digest| {
-        reopen_with(directory, digest, stage, gh, check_platform_release)
+    check_installation_with(installation, |directory, digest, validation| {
+        let checked = reopen_with(directory, digest, stage, gh, check_platform_release)?;
+        if let Some(validation_digest) = validation {
+            let downloads = installation.join(DOWNLOADS);
+            installer_prepare::verify_platform_payloads(
+                &checked.inventory,
+                &checked.tools,
+                &downloads,
+            )?;
+            let observation =
+                installer_prepare::platform_bundle_observation(&checked.inventory, &downloads)?;
+            let observed =
+                serde_json::to_vec(&observation).map_err(|_| "cannot encode bundle validation")?;
+            let retained = read_private_record(&downloads.join(BUNDLE_VALIDATION))?;
+            if retained != observed || installer_release::sha256(&retained) != validation_digest {
+                return Err("prepared application bundle differs from its journal binding".into());
+            }
+        }
+        Ok(checked.product)
     })
 }
 
 fn check_installation_with(
     installation: &Path,
-    reopen: impl FnOnce(&Path, &str) -> Result<Identity>,
+    reopen: impl FnOnce(&Path, &str, Option<&str>) -> Result<Identity>,
 ) -> Result<()> {
     let view = LockedInspection::open(installation)?;
     view.require_path_binding(installation)?;
@@ -326,7 +388,11 @@ fn check_installation_with(
     let digest = journal
         .platform_selection_sha256()
         .ok_or("installation has no retained platform release binding")?;
-    let product = reopen(&installation.join(RETAINED), digest)?;
+    let product = reopen(
+        &installation.join(RETAINED),
+        digest,
+        journal.platform_bundle_validation_sha256(),
+    )?;
     if &product != journal.identity() {
         return Err("retained product identity differs from the installation journal".into());
     }
@@ -436,23 +502,17 @@ mod tests {
             ] {
                 assert_eq!(Path::new(&args[index]), directory.join(name));
             }
-            Ok(CheckedPlatformRelease {
-                digests: fixture().authorities,
-                product: product(),
-            })
+            Ok((fixture().authorities, product()))
         };
         reopen_with(&directory, &digest, "/tools", "/gh", verify).unwrap();
         assert!(reopen_with(&directory, &digest, "/tools", "/gh", |_| {
             let mut changed = fixture().authorities;
             changed.application_admission_sha256 = "f".repeat(64);
-            Ok(CheckedPlatformRelease {
-                digests: changed,
-                product: product(),
-            })
+            Ok((changed, product()))
         })
         .is_err());
         assert!(
-            reopen_with(&directory, &"0".repeat(64), "/tools", "/gh", |_| {
+            reopen_with::<()>(&directory, &"0".repeat(64), "/tools", "/gh", |_| {
                 panic!("unbound selection must never reach proof verification")
             })
             .is_err()
@@ -464,11 +524,14 @@ mod tests {
         let owner = private_directory();
         let installation = owner.path().join("installation");
         let old = owner.path().join("historical");
-        assert!(initialize_with(&installation, |_| Err("verification failed".into())).is_err());
+        assert!(initialize_with(&installation, |_, _| Err("verification failed".into())).is_err());
         assert!(!installation.exists());
-        initialize_with(&installation, |directory| {
+        let validation_digest = installer_release::sha256(b"fixture validation");
+        initialize_with(&installation, |directory, downloads| {
             assert!(!installation.exists());
-            publish(directory, |_| Ok((fixture(), product())))
+            let (sha, product) = publish(directory, |_| Ok((fixture(), product())))?;
+            write_bundle_validation(downloads, b"fixture validation")?;
+            Ok((sha, product, validation_digest.clone()))
         })
         .unwrap();
         let expected =
@@ -479,19 +542,24 @@ mod tests {
                 view.journal().platform_selection_sha256(),
                 Some(expected.as_str())
             );
-            assert_eq!(view.journal().phase(), Phase::Initialized);
+            assert_eq!(view.journal().phase(), Phase::Verified);
+            assert_eq!(
+                view.journal().platform_bundle_validation_sha256(),
+                Some(validation_digest.as_str())
+            );
             assert!(view.journal().runtime().is_none());
         }
         assert!(InstallerState::resume(&installation, &product()).is_err());
         assert!(LockedMaintenance::open(&installation).is_err());
-        check_installation_with(&installation, |directory, digest| {
+        check_installation_with(&installation, |directory, digest, validation| {
             assert_eq!(directory, installation.join(RETAINED));
             assert_eq!(digest, &expected);
+            assert_eq!(validation, Some(validation_digest.as_str()));
             read_selection(directory, digest)?;
             Ok(product())
         })
         .unwrap();
-        assert!(check_installation_with(&installation, |_, _| {
+        assert!(check_installation_with(&installation, |_, _, _| {
             Ok(Identity {
                 release_tag: "v1.1.293".into(),
                 ..product()
@@ -499,7 +567,7 @@ mod tests {
         })
         .is_err());
         drop(InstallerState::create(&old, product()).unwrap());
-        assert!(check_installation_with(&old, |_, _| panic!(
+        assert!(check_installation_with(&old, |_, _, _| panic!(
             "legacy journal has no platform release binding"
         ))
         .is_err());
@@ -507,6 +575,17 @@ mod tests {
         let mut record: serde_json::Value =
             serde_json::from_slice(&fs::read(&journal_file).unwrap()).unwrap();
         assert_eq!(record["schema"], "elevenid.installer-state/v2");
+        let mut without_validation = record.clone();
+        without_validation
+            .as_object_mut()
+            .unwrap()
+            .remove("platform_bundle_validation_sha256");
+        fs::write(
+            &journal_file,
+            serde_json::to_vec(&without_validation).unwrap(),
+        )
+        .unwrap();
+        assert!(LockedInspection::open(&installation).is_err());
         record
             .as_object_mut()
             .unwrap()

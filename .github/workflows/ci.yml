@@ -72,6 +72,7 @@ jobs:
           test "$(stat -c %s "$scratch/gh.tar.gz")" = 15031001
           printf '%s  %s\n' 62ccf747115ddc61237efffdde66a3c8f70ba249433dc64f70801089b59c59c8 "$scratch/gh.tar.gz" | sha256sum -c -
           tar -xzf "$scratch/gh.tar.gz" -C "$scratch" gh_2.103.2_linux_amd64/bin/gh
+          chmod 700 "$scratch/gh_2.103.2_linux_amd64/bin/gh"
           python3 scripts/qualify_native_operator.py --directory "$scratch/assets" \
             --target-dir "$scratch/target" --cosign "$scratch/cosign" \
             --gh "$scratch/gh_2.103.2_linux_amd64/bin/gh" --tag v1.1.292 \

@@ -91,6 +91,16 @@ def qualify(args: argparse.Namespace) -> str:
                            cwd=ROOT, env=env, check=True)
             subprocess.run([*cargo, "test", *build_options, "--lib", "installer_state::tests"],
                            cwd=ROOT, env=env, check=True)
+            subprocess.run([*cargo, "test", *build_options, "--lib", "installer_fetch::tests"],
+                           cwd=ROOT, env=env, check=True)
+            env.update(
+                MARTY_OPERATOR_TEST_RELEASE_ASSETS=str(args.directory.resolve(strict=True)),
+                MARTY_OPERATOR_TEST_GH=str(args.gh.resolve(strict=True)),
+                MARTY_OPERATOR_TEST_VERIFIER_STAGE=str(args.cosign.resolve(strict=True).parent),
+            )
+            subprocess.run([*cargo, "test", *build_options, "--lib",
+                            "authentic_application_bundle_prepares_without_runtime", "--", "--ignored"],
+                           cwd=ROOT, env=env, check=True)
     return receipt_digest
 
 

@@ -273,10 +273,13 @@ struct PlatformReleaseDigests {
 
 struct CheckedPlatformRelease {
     product: crate::installer_state::Identity,
-    digests: PlatformReleaseDigests,
+    inventory: release::Inventory,
+    tools: VerificationTools,
 }
 
-fn check_platform_release(args: &[String]) -> Result<CheckedPlatformRelease> {
+fn check_platform_release(
+    args: &[String],
+) -> Result<(PlatformReleaseDigests, CheckedPlatformRelease)> {
     let [candidate @ .., product_admission, platform_admission] = args else {
         return Err("platform release verification requires both admission records".into());
     };
@@ -328,21 +331,26 @@ fn check_platform_release(args: &[String]) -> Result<CheckedPlatformRelease> {
             return Err("admission changed during verification".into());
         }
     }
-    Ok(CheckedPlatformRelease {
-        product: crate::installer_state::Identity {
-            source_sha: candidate.product.source_sha,
-            release_tag: candidate.product.release_tag,
-            inventory_sha256: format!(
-                "sha256:{}",
-                release::sha256(&candidate.product_inventory_bytes)
-            ),
+    let digests = PlatformReleaseDigests {
+        operator_inventory_sha256: release::sha256(&candidate.operator_inventory_bytes),
+        application_admission_sha256: release::sha256(&product_bytes),
+        platform_admission_sha256: release::sha256(&platform_bytes),
+    };
+    Ok((
+        digests,
+        CheckedPlatformRelease {
+            product: crate::installer_state::Identity {
+                source_sha: candidate.product.source_sha.clone(),
+                release_tag: candidate.product.release_tag.clone(),
+                inventory_sha256: format!(
+                    "sha256:{}",
+                    release::sha256(&candidate.product_inventory_bytes)
+                ),
+            },
+            inventory: candidate.product,
+            tools: candidate.tools,
         },
-        digests: PlatformReleaseDigests {
-            operator_inventory_sha256: release::sha256(&candidate.operator_inventory_bytes),
-            application_admission_sha256: release::sha256(&product_bytes),
-            platform_admission_sha256: release::sha256(&platform_bytes),
-        },
-    })
+    ))
 }
 
 pub(crate) fn read_private_record(path: &Path) -> Result<Vec<u8>> {
@@ -421,6 +429,23 @@ impl VerificationTools {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn verify_product_asset(
+        &self,
+        path: &Path,
+        inventory: &release::Inventory,
+    ) -> Result<String> {
+        self.check_tools()?;
+        self.verify_with_producer(
+            path,
+            product_repository(inventory)?,
+            release::build_workflow(&inventory.release_tag)?,
+            &inventory.source_sha,
+            inventory.build_run_id,
+            inventory.build_run_attempt,
+            crate::installer_runtime::run_installer_verifier,
+        )
     }
     /// Verify both blob signature and exact workflow/run/source provenance.
     /// The subject's returned digest must also match the admitted inventory.

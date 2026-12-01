@@ -280,6 +280,8 @@ pub struct Journal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     platform_selection_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    platform_bundle_validation_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     hosting_selection_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hosting_addon_sha256: Option<String>,
@@ -322,6 +324,9 @@ impl Journal {
     pub(crate) fn platform_selection_sha256(&self) -> Option<&str> {
         self.platform_selection_sha256.as_deref()
     }
+    pub(crate) fn platform_bundle_validation_sha256(&self) -> Option<&str> {
+        self.platform_bundle_validation_sha256.as_deref()
+    }
     pub fn hosting_selection_sha256(&self) -> Option<&str> {
         self.hosting_selection_sha256.as_deref()
     }
@@ -349,8 +354,10 @@ impl Journal {
             .platform_selection_sha256
             .as_ref()
             .is_some_and(|value| {
-                self.phase != Phase::Initialized
-                    || self.runtime.is_some()
+                !matches!(
+                    (self.phase, self.platform_bundle_validation_sha256.is_some()),
+                    (Phase::Initialized, false) | (Phase::Verified, true)
+                ) || self.runtime.is_some()
                     || !matches!(self.scope, ExecutionScope::Unclassified)
                     || value.len() != 64
                     || !value
@@ -359,6 +366,19 @@ impl Journal {
             })
         {
             return Err("invalid platform release selection binding".into());
+        }
+        if self
+            .platform_bundle_validation_sha256
+            .as_ref()
+            .is_some_and(|digest| {
+                self.platform_selection_sha256.is_none()
+                    || digest.len() != 64
+                    || !digest
+                        .bytes()
+                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+            })
+        {
+            return Err("invalid platform bundle validation binding".into());
         }
         if self.feature_profile_sha256.as_ref().is_some_and(|value| {
             self.phase == Phase::Initialized
@@ -2688,6 +2708,7 @@ impl InstallerState {
             runtime,
             scope,
             platform_selection_sha256,
+            platform_bundle_validation_sha256: None,
             hosting_selection_sha256: None,
             hosting_addon_sha256: None,
             application_settings_sha256: None,
@@ -2832,6 +2853,25 @@ impl InstallerState {
         let mut journal = self.journal.clone();
         journal.phase = next;
         journal.revision += 1;
+        self.persist(&journal)?;
+        self.journal = journal;
+        Ok(())
+    }
+
+    /// Commit validated, signed product bytes before any provisioning runtime is attached.
+    pub(crate) fn record_platform_bundle_validation(&mut self, digest: String) -> Result<()> {
+        if self.poisoned
+            || read(&self.directory)? != self.journal
+            || self.journal.platform_selection_sha256().is_none()
+            || self.journal.phase != Phase::Initialized
+        {
+            return Err("platform bundle preparation requires initialized bound state".into());
+        }
+        let mut journal = self.journal.clone();
+        journal.phase = Phase::Verified;
+        journal.revision += 1;
+        journal.platform_bundle_validation_sha256 = Some(digest);
+        journal.validate()?;
         self.persist(&journal)?;
         self.journal = journal;
         Ok(())

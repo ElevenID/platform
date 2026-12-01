@@ -219,15 +219,17 @@ the retained evidence again and checks it against that independently retained
 digest. The application and platform admission identities remain separate.
 
 The form `verify-platform-release --initialize INSTALLATION` followed by the
-same selection inputs publishes a new Initialized journal together with the
-retained evidence. The journal records the signed application source, release
-and inventory digest and binds the retained selection by SHA-256. The new
-version 2 journal requires that binding. Historical version 1 journals retain
-their existing format. The form
+same selection inputs downloads the signed application bundle and image lock
+from the selected product release. It verifies their signatures, digests,
+archive inventory, and image roles before publishing a new Verified version 2
+journal, the application payloads and the retained release evidence together.
+The journal binds the signed application identity, platform selection, and
+bundle validation. Historical version 1 journals retain their existing format.
+The form
 `verify-platform-release --installed INSTALLATION TOOLS_DIR GH` reopens the
-installation under its journal lock and verifies those records against the
-journal. Runtime provisioning and maintenance require the next lifecycle
-integration step.
+installation under its journal lock and rechecks the prepared bundle and
+retained release against the journal. Runtime provisioning and maintenance
+require the next lifecycle integration step.
 
 ## Shared identity crates
 

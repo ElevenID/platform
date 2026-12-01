@@ -4,6 +4,7 @@
 //! Failed/cancelled downloads preserve exclusively created private partial files.
 #![cfg(target_os = "linux")]
 
+use crate::installer_release::{APPLICATION_REPOSITORY, REPOSITORY};
 use reqwest::{redirect::Policy, Client, Url};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -20,7 +21,6 @@ use std::{
 };
 
 pub type Result<T> = std::result::Result<T, String>;
-const REPOSITORY: &str = "ElevenID/marty-ui";
 const RECORD_LIMIT: u64 = 65536;
 const SIDECAR_LIMIT: u64 = 1024 * 1024;
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
@@ -73,7 +73,7 @@ fn valid_tag(tag: &str) -> bool {
         .get(4)
         .is_none_or(|date| chrono::NaiveDate::parse_from_str(date.as_str(), "%Y%m%d").is_ok())
 }
-fn asset_url(tag: &str, asset: &str) -> Result<Url> {
+fn asset_url(repository: &str, tag: &str, asset: &str) -> Result<Url> {
     let base = base_asset(asset);
     if !(artifact_limit(base).is_some() || record(base)) {
         return Err("unsupported installer release asset".into());
@@ -88,11 +88,16 @@ fn asset_url(tag: &str, asset: &str) -> Result<Url> {
         return Err("invalid installer release tag or channel asset".into());
     }
     Url::parse(&format!(
-        "https://github.com/{REPOSITORY}/releases/download/{tag}/{asset}"
+        "https://github.com/{repository}/releases/download/{tag}/{asset}"
     ))
     .map_err(|_| "invalid release download URL".into())
 }
-fn allowed_delivery(url: &Url) -> bool {
+fn release_asset_path(path: &str) -> Option<&str> {
+    path.strip_prefix("/ElevenID/marty-ui/releases/download/")
+        .or_else(|| path.strip_prefix("/ElevenID/application/releases/download/"))
+}
+
+fn allowed_delivery(url: &Url, requested: &Url) -> bool {
     if url.scheme() != "https"
         || !url.username().is_empty()
         || url.password().is_some()
@@ -102,9 +107,8 @@ fn allowed_delivery(url: &Url) -> bool {
         return false;
     }
     match url.host_str() {
-        Some("github.com") => url
-            .path()
-            .starts_with("/ElevenID/marty-ui/releases/download/"),
+        Some("github.com") => release_asset_path(requested.path())
+            .is_some_and(|asset| release_asset_path(url.path()) == Some(asset)),
         Some(
             "release-assets.githubusercontent.com"
             | "objects.githubusercontent.com"
@@ -250,9 +254,19 @@ impl Transfer {
 
 pub struct GitHubReleaseFetcher {
     client: Client,
+    repository: &'static str,
 }
 impl GitHubReleaseFetcher {
     pub fn new() -> Result<Self> {
+        Self::for_product(REPOSITORY)
+    }
+
+    pub(crate) fn for_product(repository: &str) -> Result<Self> {
+        let repository = match repository {
+            REPOSITORY => REPOSITORY,
+            APPLICATION_REPOSITORY => APPLICATION_REPOSITORY,
+            _ => return Err("unsupported installer product repository".into()),
+        };
         let client = Client::builder()
             .https_only(true)
             .no_proxy()
@@ -264,7 +278,12 @@ impl GitHubReleaseFetcher {
             .timeout(TOTAL_TIMEOUT)
             .user_agent("marty-installer/1")
             .redirect(Policy::custom(|attempt| {
-                if attempt.previous().len() >= 5 || !allowed_delivery(attempt.url()) {
+                if attempt.previous().len() >= 5
+                    || !attempt
+                        .previous()
+                        .first()
+                        .is_some_and(|requested| allowed_delivery(attempt.url(), requested))
+                {
                     attempt.error("installer release redirect refused")
                 } else {
                     attempt.follow()
@@ -272,7 +291,7 @@ impl GitHubReleaseFetcher {
             }))
             .build()
             .map_err(|_| "cannot initialize public HTTPS downloader")?;
-        Ok(Self { client })
+        Ok(Self { client, repository })
     }
     pub async fn fetch_verified(
         &self,
@@ -347,18 +366,20 @@ impl GitHubReleaseFetcher {
         limit: u64,
         expected: Option<(u64, &str)>,
     ) -> Result<DownloadReceipt> {
-        let url = asset_url(tag, asset)?;
+        let url = asset_url(self.repository, tag, asset)?;
         let mut output = PartialOutput::create(destination)?;
         // Outer deadline includes response consumption, not just connection.
         tokio::time::timeout(TOTAL_TIMEOUT, async {
             let mut response = self
                 .client
-                .get(url)
+                .get(url.clone())
                 .header(reqwest::header::ACCEPT_ENCODING, "identity")
                 .send()
                 .await
                 .map_err(|_| "public GitHub download failed")?;
-            if response.status() != reqwest::StatusCode::OK || !allowed_delivery(response.url()) {
+            if response.status() != reqwest::StatusCode::OK
+                || !allowed_delivery(response.url(), &url)
+            {
                 return Err("public GitHub asset unavailable or redirect refused".into());
             }
             if response
@@ -410,15 +431,19 @@ mod tests {
     #[test]
     fn permits_only_fixed_repository_release_assets_and_valid_tags() {
         assert_eq!(
-            asset_url("v1.2.3", "install.sh").unwrap().as_str(),
+            asset_url(REPOSITORY, "v1.2.3", "install.sh")
+                .unwrap()
+                .as_str(),
             "https://github.com/ElevenID/marty-ui/releases/download/v1.2.3/install.sh"
         );
         assert!(asset_url(
+            REPOSITORY,
             "v1.2.3-nightly.20261025.42",
             "prepared-selfhost-bundle.zip.provenance.jsonl"
         )
         .is_ok());
         assert!(asset_url(
+            REPOSITORY,
             "installer-channel-stable",
             "installer-channel.json.sigstore.json"
         )
@@ -429,7 +454,7 @@ mod tests {
             "cloudflared_wrapper.sbom.cdx.json",
             "selfhost-cloudflare-addon.zip.sigstore.json",
         ] {
-            assert!(asset_url("v1.2.3-nightly.20261031.42", asset).is_ok());
+            assert!(asset_url(REPOSITORY, "v1.2.3-nightly.20261031.42", asset).is_ok());
         }
         assert_eq!(
             artifact_limit("selfhost-cloudflare-addon.zip"),
@@ -454,17 +479,19 @@ mod tests {
                 "selfhost-cloudflare-images.json",
             ),
         ] {
-            assert!(asset_url(tag, asset).is_err());
+            assert!(asset_url(REPOSITORY, tag, asset).is_err());
         }
     }
     #[test]
     fn redirects_reject_other_hosts_ports_auth_and_http() {
+        let requested = asset_url(REPOSITORY, "v1.2.3", "install.sh").unwrap();
         for accepted in [
             "https://github.com/ElevenID/marty-ui/releases/download/v1.2.3/install.sh",
+            "https://github.com/ElevenID/application/releases/download/v1.2.3/install.sh",
             "https://release-assets.githubusercontent.com/asset?signature=opaque",
             "https://objects.githubusercontent.com/asset",
         ] {
-            assert!(allowed_delivery(&Url::parse(accepted).unwrap()));
+            assert!(allowed_delivery(&Url::parse(accepted).unwrap(), &requested));
         }
         for refused in [
             "http://release-assets.githubusercontent.com/asset",
@@ -473,11 +500,15 @@ mod tests {
             "https://user:password@github.com/ElevenID/marty-ui/releases/download/x/y",
             "https://github.com:8443/ElevenID/marty-ui/releases/download/x/y",
             "https://github.com/other/repository/releases/download/x/y",
+            "https://github.com/ElevenID/application/releases/download/v1.2.4/install.sh",
+            "https://github.com/ElevenID/application/releases/download/v1.2.3/installer-inventory.json",
             "https://github.com/login",
             "https://objects.githubusercontent.com/asset#fragment",
         ] {
-            assert!(!allowed_delivery(&Url::parse(refused).unwrap()));
+            assert!(!allowed_delivery(&Url::parse(refused).unwrap(), &requested));
         }
+        assert!(GitHubReleaseFetcher::for_product(APPLICATION_REPOSITORY).is_ok());
+        assert!(GitHubReleaseFetcher::for_product("ElevenID/platform").is_err());
     }
     #[test]
     fn exact_size_hash_and_stream_bound_are_enforced() {
