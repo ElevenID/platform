@@ -1,0 +1,74 @@
+"""Exercise the closed staging boundary with synthetic payloads."""
+
+import hashlib
+import json
+import stat
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import stage_operator_product_inputs as operator_inputs
+
+
+def artifact(directory, *, bad_member=None):
+    archive = directory / operator_inputs.BUNDLE
+    with zipfile.ZipFile(archive, "w") as bundle:
+        for name in operator_inputs.INPUT_PATHS:
+            member = zipfile.ZipInfo(operator_inputs.BUNDLE_PREFIX + name)
+            member.create_system = 3
+            mode = stat.S_IFLNK if name == bad_member else stat.S_IFREG
+            member.external_attr = (mode | 0o644) << 16
+            bundle.writestr(member, name.encode())
+        bundle.writestr("unselected", b"never materialized")
+    return {
+        "name": archive.name,
+        "size": archive.stat().st_size,
+        "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+    }
+
+
+def test_stage_preserves_exact_inputs_and_original_release_identity(tmp_path, monkeypatch):
+    directory = tmp_path / "signed"
+    directory.mkdir()
+    archive = artifact(directory)
+    inventory = {
+        "repository": "ElevenID/marty-ui",
+        "source_sha": "a" * 40,
+        "release_tag": "v1.2.3",
+        "build_run_id": 42,
+        "build_run_attempt": 2,
+        "artifacts": [archive],
+    }
+    (directory / operator_inputs.INVENTORY).write_text(json.dumps(inventory), encoding="utf-8")
+    selection = dict(source_sha="a" * 40, tag="v1.2.3", run_id=42, run_attempt=2,
+                     gh=tmp_path / "gh", cosign=tmp_path / "cosign")
+
+    def verify(found_directory, **selected):
+        assert found_directory == directory
+        assert selected == {**selection, "producer_repository": "ElevenID/marty-ui"}
+        return inventory
+
+    monkeypatch.setattr(operator_inputs, "verify_release", verify)
+    output = tmp_path / "staged"
+    receipt = operator_inputs.stage_inputs(directory, output, **selection)
+    assert receipt == json.loads((output / operator_inputs.RECEIPT).read_bytes())
+    assert receipt["producer_repository"] == inventory["repository"]
+    assert receipt["bundle_sha256"] == archive["sha256"]
+    assert {entry["path"] for entry in receipt["inputs"]} == set(operator_inputs.INPUT_PATHS)
+    for entry in receipt["inputs"]:
+        assert (output / entry["path"]).read_bytes() == entry["path"].encode()
+    assert not (output / "unselected").exists()
+    with pytest.raises(FileExistsError):
+        operator_inputs.stage_inputs(directory, output, **selection)
+
+
+def test_bundle_digest_and_member_type_are_checked_again(tmp_path):
+    expected = artifact(tmp_path, bad_member=operator_inputs.INPUT_PATHS[0])
+    archive = tmp_path / operator_inputs.BUNDLE
+    with pytest.raises(ValueError, match="digest differs"):
+        operator_inputs.read_bundle_inputs(archive, {**expected, "sha256": "0" * 64})
+    with pytest.raises(ValueError, match="invalid operator input member"):
+        operator_inputs.read_bundle_inputs(archive, expected)

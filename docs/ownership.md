@@ -139,3 +139,19 @@ The independent Rust workspace tests run before CI checks out the product
 inputs. This qualifies test consumption from a separate source tree. Nightly
 adoption still requires the versioned release input, producer and retained
 recovery checks.
+
+## Native operator inputs from a signed product bundle
+
+`scripts/stage_operator_product_inputs.py` authenticates the selected stable
+installer and stages seven reviewed operator inputs from its bundle into a
+new private directory. The receipt records their sizes and digests together
+with the original producer, source, run, attempt, inventory and bundle. The
+command stages files for a build. It starts no workloads.
+
+The original signed v1.1.292 bundle from source `ab8c9662` supplied the
+environment example, two Kubernetes catalogs, two Compose generation overlays,
+nginx template and OpenBao initializer. All seven matched the exact embedded
+source bytes. The CLI help and the Signing Keys Dockerfile are absent from
+that archive. The CLI help stays with the operator. The development image
+contract still needs a separately authenticated Signing Keys recipe digest.
+The operator build has yet to consume the staged input directory.
