@@ -86,7 +86,7 @@ jobs:
           ref: c31f35aa3cef6c3665d3bc22576520fa8aeca6d3
           path: product-inputs
           persist-credentials: false
-      - name: Compile native operator tests and run the frozen CLI suite
+      - name: Compile native operator tests and run the CLI and verifier suites
         env:
           GH_TOKEN: ${{ github.token }}
           PRODUCT_INPUT_SHA: c31f35aa3cef6c3665d3bc22576520fa8aeca6d3

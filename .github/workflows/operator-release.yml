@@ -113,13 +113,15 @@ jobs:
             "$ROOT/cosign" sign-blob --yes --bundle "$file.sigstore.json" "$file"
             chmod 600 "$file" "$file.sigstore.json" "$file.provenance.jsonl"
           done
+          chmod 600 "$ROOT/subjects/operator-product-inputs.json" "$ROOT"/assets/installer-inventory.json*
           python3 scripts/verify_platform_operator.py --directory "$ROOT/subjects" \
             --cosign "$ROOT/cosign" --gh "$ROOT/gh_2.103.2_linux_amd64/bin/gh" \
             --tag "$PLATFORM_TAG" --source-sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
             --run-attempt "$GITHUB_RUN_ATTEMPT" --product-inputs-sha256 "$PRODUCT_INPUTS_SHA256"
           "$ROOT/target/release/marty-deploy" verify-platform-operator \
             "$ROOT/subjects" "$ROOT" "$ROOT/gh_2.103.2_linux_amd64/bin/gh" \
-            "$GITHUB_SHA" "$PLATFORM_TAG" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$PRODUCT_INPUTS_SHA256"
+            "$GITHUB_SHA" "$PLATFORM_TAG" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$PRODUCT_INPUTS_SHA256" \
+            "$ROOT/assets/installer-inventory.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: platform-operator-candidate-${{ github.run_id }}-${{ github.run_attempt }}

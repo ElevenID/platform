@@ -2,7 +2,10 @@
 //! Callers exclusively own staging and consume the same bytes after verification.
 #![cfg(target_os = "linux")]
 
-use crate::installer_release::{PLATFORM_OPERATOR_WORKFLOW, PLATFORM_REPOSITORY, REPOSITORY};
+use crate::installer_release::{
+    self as release, APPLICATION_REPOSITORY, APPLICATION_STABLE_WORKFLOW,
+    PLATFORM_OPERATOR_WORKFLOW, PLATFORM_REPOSITORY, REPOSITORY,
+};
 use sha2::{Digest, Sha256};
 use std::{
     cell::RefCell,
@@ -22,9 +25,10 @@ const GH_SHA: &str = "cbfdc94f3a5c0713c0d6df3e0a1d88a59a76b0c52332aad7d21d112f9d
 // duplicate-field rejection in installer_release::verify_gh_certificate. A
 // change to that policy must change this revision. Nothing is persisted across
 // transactions, executables, or policy revisions.
-const VERIFICATION_POLICY: [&str; 11] = [
-    "elevenid.installer-blob-verification/v2",
+const VERIFICATION_POLICY: [&str; 12] = [
+    "elevenid.installer-blob-verification/v3",
     crate::installer_release::REPOSITORY,
+    APPLICATION_REPOSITORY,
     PLATFORM_REPOSITORY,
     crate::installer_release::REF,
     crate::installer_release::ISSUER,
@@ -46,7 +50,7 @@ struct VerificationKey {
     source: String,
     run: u64,
     attempt: u64,
-    policy: [&'static str; 11],
+    policy: [&'static str; 12],
 }
 
 fn file_digest(path: &Path, limit: u64, executable: bool) -> Result<(String, u64)> {
@@ -133,9 +137,10 @@ struct PlatformOperatorAsset {
     sha256: String,
 }
 
-/// Read-only verification of both platform operator subjects for an exact selection.
+/// Verify the platform subjects and the separately signed stable application inventory.
 pub fn verify_platform_operator(args: &[String]) -> Result<()> {
-    let [directory, stage, gh, source, tag, run, attempt, product_digest] = args else {
+    let [directory, stage, gh, source, tag, run, attempt, product_digest, product_inventory] = args
+    else {
         return Err("platform operator verification requires the exact paths and selection".into());
     };
     let run = run.parse::<u64>().map_err(|_| "invalid producer run")?;
@@ -153,6 +158,28 @@ pub fn verify_platform_operator(args: &[String]) -> Result<()> {
     let directory = Path::new(directory);
     let inventory_path = directory.join("platform-operator-inventory.json");
     let tools = VerificationTools::new(Path::new(stage), Path::new(gh))?;
+    let product_inventory_path = Path::new(product_inventory);
+    let product_inventory_bytes = read_private_record(product_inventory_path)?;
+    let receipt = read_private_record(&directory.join("operator-product-inputs.json"))?;
+    let product =
+        release::bind_operator_product(&receipt, product_digest, &product_inventory_bytes)?;
+    let product_repository = if product.repository == REPOSITORY {
+        REPOSITORY
+    } else {
+        APPLICATION_REPOSITORY
+    };
+    if tools.verify_with_producer(
+        product_inventory_path,
+        product_repository,
+        APPLICATION_STABLE_WORKFLOW,
+        &product.source_sha,
+        product.build_run_id,
+        product.build_run_attempt,
+        crate::installer_runtime::run_installer_verifier,
+    )? != release::sha256(&product_inventory_bytes)
+    {
+        return Err("signed application inventory changed".into());
+    }
     let verify = |path: &Path| {
         tools.check_tools()?;
         tools.verify_with_producer(
@@ -320,12 +347,13 @@ impl VerificationTools {
     ) -> Result<String> {
         let application_workflow = [
             ".github/workflows/nightly-release.yml",
-            ".github/workflows/cd.yml",
+            APPLICATION_STABLE_WORKFLOW,
             ".github/workflows/installer-promote.yml",
             crate::installer_release::ACCEPTANCE_WORKFLOW,
         ]
         .contains(&workflow);
         if !((repository == REPOSITORY && application_workflow)
+            || (repository == APPLICATION_REPOSITORY && workflow == APPLICATION_STABLE_WORKFLOW)
             || (repository == PLATFORM_REPOSITORY && workflow == PLATFORM_OPERATOR_WORKFLOW))
             || !regex::Regex::new(r"\A[0-9a-f]{40}\z")
                 .unwrap()
@@ -568,6 +596,41 @@ mod tests {
         ).unwrap();
         assert_eq!(calls, 2);
         assert_eq!(tools.verified.borrow().len(), 2);
+    }
+
+    #[test]
+    fn renamed_application_only_authorizes_stable_product_inventory() {
+        let (_directory, subject, tools) = fixture();
+        let application = certificate()
+            .replace(REPOSITORY, APPLICATION_REPOSITORY)
+            .replace(WORKFLOW, APPLICATION_STABLE_WORKFLOW);
+        tools
+            .verify_with_producer(
+                &subject,
+                APPLICATION_REPOSITORY,
+                APPLICATION_STABLE_WORKFLOW,
+                SOURCE,
+                42,
+                2,
+                |_, _, _| Ok(application.clone()),
+            )
+            .unwrap();
+        for workflow in [
+            PLATFORM_OPERATOR_WORKFLOW,
+            crate::installer_release::PROMOTION_WORKFLOW,
+        ] {
+            assert!(tools
+                .verify_with_producer(
+                    &subject,
+                    APPLICATION_REPOSITORY,
+                    workflow,
+                    SOURCE,
+                    42,
+                    2,
+                    |_, _, _| panic!("workflow is outside the stable product inventory scope"),
+                )
+                .is_err());
+        }
     }
 
     #[test]

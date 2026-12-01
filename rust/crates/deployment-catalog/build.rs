@@ -5,21 +5,14 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
 };
+mod operator_product_inputs;
+use operator_product_inputs::PRODUCT_INPUT_PATHS;
 
 const INPUT_DIR: &str = "MARTY_OPERATOR_PRODUCT_INPUTS_DIR";
 const RECEIPT_DIGEST: &str = "MARTY_OPERATOR_PRODUCT_INPUTS_SHA256";
 const DEVELOPMENT_RECIPE: &str = "MARTY_OPERATOR_DEVELOPMENT_RECIPE_SHA256";
 const RECEIPT: &str = "operator-product-inputs.json";
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
-const INPUTS: &[&str] = &[
-    ".env.selfhost.production.example",
-    "deploy-config/catalog/kubernetes-application-tokens.json",
-    "deploy-config/catalog/kubernetes-secrets.json",
-    "deploy-config/compose/selfhost-installer/compose.generation-managed.yml",
-    "deploy-config/compose/selfhost-installer/compose.generation.yml",
-    "docker/nginx-selfhost.prod.conf.template",
-    "docker/openbao-init.sh",
-];
 
 #[derive(Deserialize)]
 struct Receipt {
@@ -100,12 +93,12 @@ fn stage_product_inputs() {
                 .collect::<BTreeSet<_>>();
             assert_eq!(
                 receipt.inputs.len(),
-                INPUTS.len(),
+                PRODUCT_INPUT_PATHS.len(),
                 "operator input count differs"
             );
             assert_eq!(
                 names,
-                INPUTS.iter().copied().collect(),
+                PRODUCT_INPUT_PATHS.iter().copied().collect(),
                 "operator input paths differ"
             );
             for entry in receipt.inputs {

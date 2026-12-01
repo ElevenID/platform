@@ -6,8 +6,16 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(any(target_os = "linux", test))]
+#[path = "../operator_product_inputs.rs"]
+mod operator_product_inputs;
+#[cfg(any(target_os = "linux", test))]
+use operator_product_inputs::PRODUCT_INPUT_PATHS;
+
 pub type Result<T> = std::result::Result<T, String>;
 pub const REPOSITORY: &str = "ElevenID/marty-ui";
+pub(crate) const APPLICATION_REPOSITORY: &str = "ElevenID/application";
+pub(crate) const APPLICATION_STABLE_WORKFLOW: &str = ".github/workflows/cd.yml";
 pub(crate) const PLATFORM_REPOSITORY: &str = "ElevenID/platform";
 pub(crate) const PLATFORM_OPERATOR_WORKFLOW: &str = ".github/workflows/operator-release.yml";
 pub const REF: &str = "refs/heads/main";
@@ -59,7 +67,7 @@ pub fn build_workflow(tag: &str) -> Result<&'static str> {
     Ok(if release_tier(tag)? == "nightly" {
         ".github/workflows/nightly-release.yml"
     } else {
-        ".github/workflows/cd.yml"
+        APPLICATION_STABLE_WORKFLOW
     })
 }
 
@@ -602,10 +610,14 @@ fn candidate(source: &str, tag: &str, run: u64, attempt: u64) -> Result<()> {
     Ok(())
 }
 pub fn parse_inventory(bytes: &[u8]) -> Result<Inventory> {
+    parse_inventory_for(bytes, REPOSITORY)
+}
+
+fn parse_inventory_for(bytes: &[u8], repository: &str) -> Result<Inventory> {
     let inv: Inventory = typed(decode(bytes, MAX_RECORD)?)?;
     require(
         inv.schema == "elevenid.installer-inventory/v1"
-            && inv.repository == REPOSITORY
+            && inv.repository == repository
             && inv.platform == "linux/amd64",
         "inventory identity differs",
     )?;
@@ -640,6 +652,74 @@ pub fn parse_inventory(bytes: &[u8]) -> Result<Inventory> {
     }
     Ok(inv)
 }
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OperatorProductInput {
+    path: String,
+    sha256: String,
+    size: u64,
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OperatorProductReceipt {
+    schema: String,
+    producer_repository: String,
+    source_sha: String,
+    release_tag: String,
+    build_run_id: u64,
+    build_run_attempt: u64,
+    inventory_sha256: String,
+    bundle_sha256: String,
+    inputs: Vec<OperatorProductInput>,
+}
+
+/// Bind the staged product receipt to the selected inventory bytes. The caller
+/// must verify the inventory's provenance with the returned producer identity.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn bind_operator_product(
+    receipt_bytes: &[u8],
+    expected_receipt_digest: &str,
+    inventory_bytes: &[u8],
+) -> Result<Inventory> {
+    let receipt: OperatorProductReceipt = typed(decode(receipt_bytes, MAX_RECORD)?)?;
+    require(
+        receipt.schema == "elevenid.operator-product-inputs/v1"
+            && matches!(
+                receipt.producer_repository.as_str(),
+                REPOSITORY | APPLICATION_REPOSITORY
+            )
+            && sha256(receipt_bytes) == expected_receipt_digest
+            && sha256(inventory_bytes) == receipt.inventory_sha256,
+        "operator product receipt or inventory digest differs",
+    )?;
+    let inventory = parse_inventory_for(inventory_bytes, &receipt.producer_repository)?;
+    require(
+        release_tier(&inventory.release_tag)? == "stable"
+            && receipt.source_sha == inventory.source_sha
+            && receipt.release_tag == inventory.release_tag
+            && receipt.build_run_id == inventory.build_run_id
+            && receipt.build_run_attempt == inventory.build_run_attempt
+            && receipt.bundle_sha256 == inventory.artifact("prepared-selfhost-bundle.zip")?.sha256,
+        "operator product receipt differs from stable application inventory",
+    )?;
+    let mut seen = BTreeSet::new();
+    require(
+        receipt.inputs.len() == PRODUCT_INPUT_PATHS.len()
+            && receipt.inputs.iter().all(|input| {
+                PRODUCT_INPUT_PATHS.contains(&input.path.as_str())
+                    && seen.insert(input.path.as_str())
+                    && sha(&input.sha256, 64)
+                    && (1..=1024 * 1024).contains(&input.size)
+            }),
+        "operator product receipt inputs differ",
+    )?;
+    Ok(inventory)
+}
+
 pub fn parse_admission(bytes: &[u8]) -> Result<Admission> {
     let a: Admission = typed(decode(bytes, MAX_RECORD)?)?;
     require(
@@ -782,6 +862,7 @@ pub(crate) fn verify_gh_certificate_for(
 ) -> Result<()> {
     let repository_id = match (repository, workflow) {
         (PLATFORM_REPOSITORY, PLATFORM_OPERATOR_WORKFLOW) => "1459541945",
+        (APPLICATION_REPOSITORY, APPLICATION_STABLE_WORKFLOW) => "1140864197",
         (REPOSITORY, name) if name != PLATFORM_OPERATOR_WORKFLOW => "1140864197",
         _ => return Err("invalid expected certificate producer".into()),
     };
@@ -856,6 +937,80 @@ mod tests {
           "images":{"gateway":format!("ghcr.io/elevenid/app@sha256:{}","f".repeat(64)),
           "openbao_didcomm_image":format!("ghcr.io/elevenid/plugin@sha256:{}","f".repeat(64))}})
     }
+    fn operator_receipt(inventory: &Value, inventory_bytes: &[u8]) -> Value {
+        json!({
+            "schema": "elevenid.operator-product-inputs/v1",
+            "producer_repository": inventory["repository"],
+            "source_sha": inventory["source_sha"],
+            "release_tag": inventory["release_tag"],
+            "build_run_id": inventory["build_run_id"],
+            "build_run_attempt": inventory["build_run_attempt"],
+            "inventory_sha256": sha256(inventory_bytes),
+            "bundle_sha256": "d".repeat(64),
+            "inputs": PRODUCT_INPUT_PATHS.iter().map(|path| {
+                json!({"path": path, "sha256": "e".repeat(64), "size": 20})
+            }).collect::<Vec<_>>(),
+        })
+    }
+
+    #[test]
+    fn operator_product_binds_exact_stable_inventory_across_application_names() {
+        let mut inventory = inventory();
+        inventory["release_tag"] = json!("v1.2.3");
+        for repository in [REPOSITORY, APPLICATION_REPOSITORY, PLATFORM_REPOSITORY] {
+            inventory["repository"] = json!(repository);
+            let inventory_bytes = bytes(&inventory);
+            let receipt = bytes(&operator_receipt(&inventory, &inventory_bytes));
+            let digest = sha256(&receipt);
+            let selected = bind_operator_product(&receipt, &digest, &inventory_bytes);
+            if repository == PLATFORM_REPOSITORY {
+                assert!(selected.is_err());
+            } else {
+                assert_eq!(selected.unwrap().repository, repository);
+            }
+            assert_eq!(
+                parse_inventory(&inventory_bytes).is_ok(),
+                repository == REPOSITORY
+            );
+        }
+    }
+
+    #[test]
+    fn operator_product_rejects_substitution_and_inconsistent_receipts() {
+        let mut inventory = inventory();
+        let nightly = bytes(&inventory);
+        let receipt = bytes(&operator_receipt(&inventory, &nightly));
+        assert!(bind_operator_product(&receipt, &sha256(&receipt), &nightly).is_err());
+
+        inventory["release_tag"] = json!("v1.2.3");
+        let inventory_bytes = bytes(&inventory);
+        let receipt = operator_receipt(&inventory, &inventory_bytes);
+        let exact = bytes(&receipt);
+        let digest = sha256(&exact);
+        inventory["images"]["gateway"] =
+            json!(format!("ghcr.io/elevenid/app@sha256:{}", "a".repeat(64)));
+        assert!(bind_operator_product(&exact, &digest, &bytes(&inventory)).is_err());
+
+        for (key, replacement) in [
+            ("producer_repository", json!(APPLICATION_REPOSITORY)),
+            ("source_sha", json!("b".repeat(40))),
+            ("release_tag", json!("v1.2.4")),
+            ("build_run_id", json!(43)),
+            ("build_run_attempt", json!(2)),
+            ("bundle_sha256", json!("a".repeat(64))),
+        ] {
+            let mut changed = receipt.clone();
+            changed[key] = replacement;
+            let changed = bytes(&changed);
+            assert!(bind_operator_product(&changed, &digest, &inventory_bytes).is_err());
+            assert!(bind_operator_product(&changed, &sha256(&changed), &inventory_bytes).is_err());
+        }
+        let mut changed = receipt;
+        changed["inputs"][1] = changed["inputs"][0].clone();
+        let changed = bytes(&changed);
+        assert!(bind_operator_product(&changed, &sha256(&changed), &inventory_bytes).is_err());
+    }
+
     fn admission(inv: &[u8]) -> Value {
         json!({"schema":"elevenid.installer-admission/v1","repository":REPOSITORY,"platform":"linux/amd64","status":"accepted",
          "source_sha":"a".repeat(40),"release_tag":"v1.2.3-nightly.20261025.42","inventory_sha256":sha256(inv),
