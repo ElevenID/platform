@@ -140,6 +140,12 @@ inputs. This qualifies test consumption from a separate source tree. Nightly
 adoption still requires the versioned release input, producer and retained
 recovery checks.
 
+The platform also owns the packager's frozen Python-reference assertions and
+source-level checks that connect the real extracted bundle to the deployment
+runtime model. The required product-integration lane runs the executable and
+renderer against pinned application inputs. The application retains the
+public-image, database, and service acceptance checks.
+
 ## Native operator inputs from a signed product bundle
 
 `scripts/stage_operator_product_inputs.py` authenticates the selected stable
