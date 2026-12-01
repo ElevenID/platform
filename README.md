@@ -56,6 +56,9 @@ to the matching source revision until those operator contracts are extracted.
 | `scripts/product_evidence_intake.py` | Bind a verifier report to the exact candidate | Pending authenticated promotion |
 | `scripts/authenticate_product_verification.py` | Authenticate the successful producer/verifier runs, artifacts and signed reports through `gh` | Pending runtime qualification |
 | `scripts/verify_installer_provenance.py` | Verify a locally staged installer subject using caller-authenticated verifier binaries | No installation or release authorization |
+| `scripts/verify_stable_installer.py` | Verify a stable installer set against an exact producer attempt and signed inventory | Artifact authenticity and identity |
+
+For a stable installer set, stage the inventory, four installer payloads, and their signature and provenance sidecars in a private directory. Pass the expected release tag, source commit, run and attempt, and the authenticated verifier binaries. Keep the files under the same custody through consumption. Installation admission and lifecycle qualification remain separate.
 
 The command-line consumers expose `--help`. Descriptor validation needs
 `jsonschema`; the other imported Python tools use the standard library. Online
