@@ -55,6 +55,7 @@ to the matching source revision until those operator contracts are extracted.
 | `scripts/verify_product_attestations.py` | Bind already verified certificates and subjects to the exact candidate | Caller must first run the constrained cryptographic verifier |
 | `scripts/product_evidence_intake.py` | Bind a verifier report to the exact candidate | Pending authenticated promotion |
 | `scripts/authenticate_product_verification.py` | Authenticate the successful producer/verifier runs, artifacts and signed reports through `gh` | Pending runtime qualification |
+| `scripts/compose_product_packages.py` | Render server and console Compose models from selected v1 packages and, for the server, a normalized base model | Offline rendering after package verification |
 | `scripts/verify_installer_provenance.py` | Verify a locally staged installer subject using caller-authenticated verifier binaries | No installation or release authorization |
 | `scripts/verify_stable_installer.py` | Verify a stable installer set against an exact producer attempt and signed inventory | Artifact authenticity and identity |
 
@@ -87,7 +88,9 @@ Linux bootstrap tests use a POSIX shell, core utilities, `jq` and `setpriv` wher
 available. Platform/process-specific tests skip when their real preconditions
 are unavailable. Test downloads, Docker observations and signature responses
 are synthetic; the suite does not deploy a stack or qualify a live release.
-CI checks out only this repository and has read-only permissions.
+Python CI runs with this checkout alone. Rust CI also checks out the pinned
+product inputs for the packager integration tests. Both jobs use read-only
+permissions.
 
 ## Migration status
 
