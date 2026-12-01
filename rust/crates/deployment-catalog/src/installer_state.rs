@@ -277,6 +277,8 @@ pub struct Journal {
     #[serde(default)]
     scope: ExecutionScope,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    platform_selection_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     hosting_selection_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hosting_addon_sha256: Option<String>,
@@ -308,6 +310,9 @@ impl Journal {
     pub fn execution_scope(&self) -> &ExecutionScope {
         &self.scope
     }
+    pub(crate) fn platform_selection_sha256(&self) -> Option<&str> {
+        self.platform_selection_sha256.as_deref()
+    }
     pub fn hosting_selection_sha256(&self) -> Option<&str> {
         self.hosting_selection_sha256.as_deref()
     }
@@ -331,6 +336,21 @@ impl Journal {
     }
     fn validate(&self) -> Result<()> {
         self.identity.validate()?;
+        if self
+            .platform_selection_sha256
+            .as_ref()
+            .is_some_and(|value| {
+                self.phase != Phase::Initialized
+                    || self.runtime.is_some()
+                    || !matches!(self.scope, ExecutionScope::Unclassified)
+                    || value.len() != 64
+                    || !value
+                        .bytes()
+                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+            })
+        {
+            return Err("invalid platform release selection binding".into());
+        }
         if self.feature_profile_sha256.as_ref().is_some_and(|value| {
             self.phase == Phase::Initialized
                 || self.external_postgres_selection_sha256.is_some()
@@ -1058,18 +1078,21 @@ pub(crate) struct LockedMaintenance {
 }
 impl LockedMaintenance {
     pub(crate) fn open(path: &Path) -> Result<Self> {
-        Ok(Self {
-            inspection: LockedInspection::open(path)?,
-            poisoned: false,
-        })
+        Self::new(LockedInspection::open(path)?)
     }
     pub(crate) fn open_waiting(path: &Path, wait: Duration) -> Result<Option<Self>> {
-        Ok(
-            LockedInspection::open_with_lock_wait(path, Some(wait))?.map(|inspection| Self {
-                inspection,
-                poisoned: false,
-            }),
-        )
+        LockedInspection::open_with_lock_wait(path, Some(wait))?
+            .map(Self::new)
+            .transpose()
+    }
+    fn new(inspection: LockedInspection) -> Result<Self> {
+        if inspection.journal().platform_selection_sha256().is_some() {
+            return Err("platform release is initialized without a maintenance runtime".into());
+        }
+        Ok(Self {
+            inspection,
+            poisoned: false,
+        })
     }
     pub(crate) fn journal(&self) -> &Journal {
         self.inspection.journal()
@@ -2505,6 +2528,22 @@ impl InstallerState {
             None,
             ExecutionScope::Unclassified,
             uuid::Uuid::new_v4(),
+            None,
+        )
+    }
+    /// Record an authenticated release before a runtime is attached.
+    pub(crate) fn create_platform_initialized(
+        path: &Path,
+        identity: Identity,
+        selection_sha256: String,
+    ) -> Result<Self> {
+        Self::create_internal(
+            path,
+            identity,
+            None,
+            ExecutionScope::Unclassified,
+            uuid::Uuid::new_v4(),
+            Some(selection_sha256),
         )
     }
     pub fn create_with_runtime(
@@ -2519,6 +2558,7 @@ impl InstallerState {
             Some(runtime),
             ExecutionScope::Unclassified,
             uuid::Uuid::new_v4(),
+            None,
         )
     }
     /// Caller must authenticate and durably consume the candidate authorization
@@ -2543,6 +2583,7 @@ impl InstallerState {
             Some(runtime),
             ExecutionScope::AcceptanceOnly(scope),
             installation_id,
+            None,
         )
     }
     /// An explicitly selected public nightly test has no consumer admission.
@@ -2564,6 +2605,7 @@ impl InstallerState {
             Some(runtime),
             ExecutionScope::CandidateTest(scope),
             uuid::Uuid::new_v4(),
+            None,
         )
     }
     /// Only the opted-in fresh test harness can create this unsigned scope.
@@ -2588,6 +2630,7 @@ impl InstallerState {
             Some(runtime),
             ExecutionScope::UnsignedDevelopment(scope),
             uuid::Uuid::new_v4(),
+            None,
         )
     }
     fn create_internal(
@@ -2596,6 +2639,7 @@ impl InstallerState {
         runtime: Option<RuntimeBinding>,
         scope: ExecutionScope,
         installation_id: uuid::Uuid,
+        platform_selection_sha256: Option<String>,
     ) -> Result<Self> {
         identity.validate()?;
         let (parent, leaf) = parent(path)?;
@@ -2634,6 +2678,7 @@ impl InstallerState {
             revision: 0,
             runtime,
             scope,
+            platform_selection_sha256,
             hosting_selection_sha256: None,
             hosting_addon_sha256: None,
             application_settings_sha256: None,
@@ -2641,6 +2686,7 @@ impl InstallerState {
             external_postgres_selection_sha256: None,
             feature_profile_sha256: None,
         };
+        journal.validate()?;
         let mut state = Self {
             directory,
             journal: journal.clone(),
@@ -2664,6 +2710,9 @@ impl InstallerState {
         let journal = read(&directory)?;
         if &journal.identity != identity {
             return Err("installation candidate differs".into());
+        }
+        if journal.platform_selection_sha256().is_some() {
+            return Err("platform release requires its bound installation entry point".into());
         }
         if !matches!(journal.scope, ExecutionScope::Unclassified) {
             return Err("test execution cannot use ordinary provisioning resume".into());
@@ -2755,6 +2804,9 @@ impl InstallerState {
         }
         if read(&self.directory)? != self.journal {
             return Err("installation journal changed unexpectedly".into());
+        }
+        if self.journal.platform_selection_sha256().is_some() {
+            return Err("platform release requires a qualified runtime before provisioning".into());
         }
         if next == Phase::Ready && !matches!(self.journal.scope, ExecutionScope::Unclassified) {
             return Err("test execution requires external runtime qualification; installation Ready is not granted".into());

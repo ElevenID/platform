@@ -89,6 +89,8 @@ def qualify(args: argparse.Namespace) -> str:
                            cwd=ROOT, env=env, check=True)
             subprocess.run([*cargo, "test", *build_options, "--lib", "installer_release::tests"],
                            cwd=ROOT, env=env, check=True)
+            subprocess.run([*cargo, "test", *build_options, "--lib", "installer_state::tests"],
+                           cwd=ROOT, env=env, check=True)
     return receipt_digest
 
 

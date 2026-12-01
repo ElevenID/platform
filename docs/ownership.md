@@ -218,6 +218,15 @@ SHA-256 for the caller to retain independently. The form
 the retained evidence again and checks it against that independently retained
 digest. The application and platform admission identities remain separate.
 
+The form `verify-platform-release --initialize INSTALLATION` followed by the
+same selection inputs publishes a new Initialized journal together with the
+retained evidence. The journal records the signed application source, release
+and inventory digest and binds the retained selection by SHA-256. The form
+`verify-platform-release --installed INSTALLATION TOOLS_DIR GH` reopens the
+installation under its journal lock and verifies those records against the
+journal. Runtime provisioning and maintenance require the next lifecycle
+integration step.
+
 ## Shared identity crates
 
 The platform workspace builds `marty-managed-key-reference` and

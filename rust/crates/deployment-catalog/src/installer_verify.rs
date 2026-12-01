@@ -242,9 +242,15 @@ fn product_repository(product: &release::Inventory) -> Result<&'static str> {
     }
 }
 
-/// Verify a promoted pairing without creating installation state or running it.
+/// Verify or retain a promoted pairing before attaching a runtime.
 pub fn verify_platform_release(args: &[String]) -> Result<()> {
     match args {
+        [mode, installation, stage, gh] if mode == "--installed" => {
+            platform_release_retention::check_installation(Path::new(installation), stage, gh)
+        }
+        [mode, installation, inputs @ ..] if mode == "--initialize" => {
+            platform_release_retention::initialize(Path::new(installation), inputs)
+        }
         [mode, directory, digest, stage, gh] if mode == "--retained" => {
             platform_release_retention::reopen(Path::new(directory), digest, stage, gh)
         }
@@ -265,7 +271,12 @@ struct PlatformReleaseDigests {
     platform_admission_sha256: String,
 }
 
-fn check_platform_release(args: &[String]) -> Result<PlatformReleaseDigests> {
+struct CheckedPlatformRelease {
+    product: crate::installer_state::Identity,
+    digests: PlatformReleaseDigests,
+}
+
+fn check_platform_release(args: &[String]) -> Result<CheckedPlatformRelease> {
     let [candidate @ .., product_admission, platform_admission] = args else {
         return Err("platform release verification requires both admission records".into());
     };
@@ -317,10 +328,20 @@ fn check_platform_release(args: &[String]) -> Result<PlatformReleaseDigests> {
             return Err("admission changed during verification".into());
         }
     }
-    Ok(PlatformReleaseDigests {
-        operator_inventory_sha256: release::sha256(&candidate.operator_inventory_bytes),
-        application_admission_sha256: release::sha256(&product_bytes),
-        platform_admission_sha256: release::sha256(&platform_bytes),
+    Ok(CheckedPlatformRelease {
+        product: crate::installer_state::Identity {
+            source_sha: candidate.product.source_sha,
+            release_tag: candidate.product.release_tag,
+            inventory_sha256: format!(
+                "sha256:{}",
+                release::sha256(&candidate.product_inventory_bytes)
+            ),
+        },
+        digests: PlatformReleaseDigests {
+            operator_inventory_sha256: release::sha256(&candidate.operator_inventory_bytes),
+            application_admission_sha256: release::sha256(&product_bytes),
+            platform_admission_sha256: release::sha256(&platform_bytes),
+        },
     })
 }
 

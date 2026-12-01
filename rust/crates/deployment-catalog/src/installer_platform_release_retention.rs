@@ -1,26 +1,31 @@
 //! Retain the verified selection and its proofs for installation recovery.
 //! All bytes are verified in private staging before the directory is published.
 
-use super::{check_platform_release, read_private_record, sidecar, PlatformReleaseDigests, Result};
+use super::{
+    check_platform_release, read_private_record, sidecar, CheckedPlatformRelease,
+    PlatformReleaseDigests, Result,
+};
 use crate::{
     installer_host_fs::{self as host_fs, RenameMode},
     installer_release,
     installer_runtime::private_parent,
+    installer_state::{Identity, InstallerState, LockedInspection},
 };
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::CString,
-    fs::{OpenOptions, Permissions},
+    fs::{DirBuilder, OpenOptions, Permissions},
     io::{self, Read, Write},
     os::unix::{
         ffi::OsStrExt,
-        fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::Path,
 };
 
 const SCHEMA: &str = "elevenid.retained-platform-installation-release/v1";
 const RECORD: &str = "selection.json";
+const RETAINED: &str = "retained-release";
 const OPERATOR: &str = "marty-deploy-linux-amd64";
 const OPERATOR_INVENTORY: &str = "platform-operator-inventory.json";
 const PRODUCT_INPUTS: &str = "operator-product-inputs.json";
@@ -64,6 +69,10 @@ fn verifier_args(
 }
 
 pub(super) fn retain(destination: &Path, args: &[String]) -> Result<String> {
+    retain_selection(destination, args).map(|(digest, _)| digest)
+}
+
+fn retain_selection(destination: &Path, args: &[String]) -> Result<(String, Identity)> {
     let [source, stage, gh, commit, tag, run, attempt, inputs, product_inventory, product_admission, platform_admission] =
         args
     else {
@@ -110,20 +119,52 @@ pub(super) fn retain(destination: &Path, args: &[String]) -> Result<String> {
             MAX_RECORD,
         )?;
         let args = verifier_args(directory, stage, gh, [commit, tag, run, attempt, inputs])?;
-        let authorities = check_platform_release(&args)?;
-        Ok(Selection {
-            schema: SCHEMA.into(),
-            platform_source_sha: commit.clone(),
-            platform_release_tag: tag.clone(),
-            platform_run_id: run.clone(),
-            platform_run_attempt: attempt.clone(),
-            product_inputs_sha256: inputs.clone(),
-            authorities,
-        })
+        let verified = check_platform_release(&args)?;
+        Ok((
+            Selection {
+                schema: SCHEMA.into(),
+                platform_source_sha: commit.clone(),
+                platform_release_tag: tag.clone(),
+                platform_run_id: run.clone(),
+                platform_run_attempt: attempt.clone(),
+                product_inputs_sha256: inputs.clone(),
+                authorities: verified.digests,
+            },
+            verified.product,
+        ))
     })
 }
 
-fn publish(destination: &Path, prepare: impl FnOnce(&Path) -> Result<Selection>) -> Result<String> {
+fn publish<T>(
+    destination: &Path,
+    prepare: impl FnOnce(&Path) -> Result<(Selection, T)>,
+) -> Result<(String, T)> {
+    const REFUSED: &str = "cannot publish the private retained release";
+    publish_directory(destination, |work| {
+        DirBuilder::new()
+            .mode(0o700)
+            .create(work)
+            .map_err(|_| REFUSED)?;
+        let work_directory = host_fs::directory(work, REFUSED)?;
+        let (selection, result) = prepare(work)?;
+        host_fs::require_directory_binding(work, &work_directory, REFUSED)?;
+        let bytes = serde_json::to_vec(&selection).map_err(|_| REFUSED)?;
+        let mut record = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(work.join(RECORD))
+            .map_err(|_| REFUSED)?;
+        record
+            .write_all(&bytes)
+            .and_then(|_| record.sync_all())
+            .map_err(|_| REFUSED)?;
+        work_directory.sync_all().map_err(|_| REFUSED)?;
+        Ok((installer_release::sha256(&bytes), result))
+    })
+}
+
+fn publish_directory<T>(destination: &Path, prepare: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
     const REFUSED: &str = "cannot publish the private retained release";
     let ancestor = destination.parent().ok_or(REFUSED)?;
     let leaf = destination.file_name().ok_or(REFUSED)?;
@@ -137,38 +178,34 @@ fn publish(destination: &Path, prepare: impl FnOnce(&Path) -> Result<Selection>)
         .permissions(Permissions::from_mode(0o700))
         .tempdir_in(ancestor)
         .map_err(|_| REFUSED)?;
-    let work = temporary.path();
-    let work_directory = host_fs::directory(work, REFUSED)?;
-    let selection = prepare(work)?;
+    let work = temporary.path().join("content");
+    let result = prepare(&work)?;
     host_fs::require_directory_binding(ancestor, &parent, REFUSED)?;
-    host_fs::require_directory_binding(work, &work_directory, REFUSED)?;
-    let bytes = serde_json::to_vec(&selection).map_err(|_| REFUSED)?;
-    let mut record = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(work.join(RECORD))
-        .map_err(|_| REFUSED)?;
-    record
-        .write_all(&bytes)
-        .and_then(|_| record.sync_all())
-        .map_err(|_| REFUSED)?;
-    work_directory.sync_all().map_err(|_| REFUSED)?;
-    let work_name =
-        CString::new(work.file_name().ok_or(REFUSED)?.as_bytes()).map_err(|_| REFUSED)?;
-    let target_name = CString::new(leaf.as_bytes()).map_err(|_| REFUSED)?;
+    move_directory(&work, destination)?;
+    Ok(result)
+}
+
+fn move_directory(source: &Path, destination: &Path) -> Result<()> {
+    const REFUSED: &str = "cannot move the private retained release";
+    let source_parent = host_fs::directory(source.parent().ok_or(REFUSED)?, REFUSED)?;
+    let target_parent = host_fs::directory(destination.parent().ok_or(REFUSED)?, REFUSED)?;
+    let directory = host_fs::directory(source, REFUSED)?;
+    let name = |path: &Path| -> Result<CString> {
+        CString::new(path.file_name().ok_or(REFUSED)?.as_bytes()).map_err(|_| REFUSED.into())
+    };
     host_fs::rename_at(
-        &parent,
-        &work_name,
-        &parent,
-        &target_name,
+        &source_parent,
+        &name(source)?,
+        &target_parent,
+        &name(destination)?,
         RenameMode::NoReplace,
     )
     .map_err(|_| REFUSED)?;
-    let _ = temporary.keep();
-    host_fs::require_directory_binding(destination, &work_directory, REFUSED)?;
-    parent.sync_all().map_err(|_| REFUSED)?;
-    Ok(installer_release::sha256(&bytes))
+    host_fs::require_directory_binding(destination, &directory, REFUSED)?;
+    target_parent
+        .sync_all()
+        .and_then(|_| source_parent.sync_all())
+        .map_err(|_| REFUSED.into())
 }
 
 fn copy_private(source: &Path, destination: &Path, limit: u64) -> Result<()> {
@@ -219,7 +256,7 @@ fn read_selection(directory: &Path, digest: &str) -> Result<Selection> {
 }
 
 pub(super) fn reopen(directory: &Path, digest: &str, stage: &str, gh: &str) -> Result<()> {
-    reopen_with(directory, digest, stage, gh, check_platform_release)
+    reopen_with(directory, digest, stage, gh, check_platform_release).map(|_| ())
 }
 
 fn reopen_with(
@@ -227,8 +264,8 @@ fn reopen_with(
     digest: &str,
     stage: &str,
     gh: &str,
-    verify: impl FnOnce(&[String]) -> Result<PlatformReleaseDigests>,
-) -> Result<()> {
+    verify: impl FnOnce(&[String]) -> Result<CheckedPlatformRelease>,
+) -> Result<Identity> {
     const REFUSED: &str = "retained release evidence changed";
     private_parent(directory)?;
     let held = host_fs::directory(directory, REFUSED)?;
@@ -245,16 +282,61 @@ fn reopen_with(
             &selected.product_inputs_sha256,
         ],
     )?;
-    if verify(&args)? != selected.authorities {
+    let checked = verify(&args)?;
+    if checked.digests != selected.authorities {
         return Err(REFUSED.into());
     }
     host_fs::require_directory_binding(directory, &held, REFUSED)?;
-    read_selection(directory, digest).map(|_| ())
+    read_selection(directory, digest)?;
+    Ok(checked.product)
+}
+
+pub(super) fn initialize(installation: &Path, args: &[String]) -> Result<()> {
+    initialize_with(installation, |path| retain_selection(path, args))
+}
+
+fn initialize_with(
+    installation: &Path,
+    retain: impl FnOnce(&Path) -> Result<(String, Identity)>,
+) -> Result<()> {
+    const REFUSED: &str = "cannot publish initialized installation";
+    publish_directory(installation, |work| {
+        let staged = work.parent().ok_or(REFUSED)?.join(RETAINED);
+        let (sha, product) = retain(&staged)?;
+        let state = InstallerState::create_platform_initialized(work, product, sha)?;
+        move_directory(&staged, &work.join(RETAINED))?;
+        state.with_inspection(|view| view.require_path_binding(work))?;
+        Ok(())
+    })
+}
+
+pub(super) fn check_installation(installation: &Path, stage: &str, gh: &str) -> Result<()> {
+    check_installation_with(installation, |directory, digest| {
+        reopen_with(directory, digest, stage, gh, check_platform_release)
+    })
+}
+
+fn check_installation_with(
+    installation: &Path,
+    reopen: impl FnOnce(&Path, &str) -> Result<Identity>,
+) -> Result<()> {
+    let view = LockedInspection::open(installation)?;
+    view.require_path_binding(installation)?;
+    let journal = view.journal();
+    let digest = journal
+        .platform_selection_sha256()
+        .ok_or("installation has no retained platform release binding")?;
+    let product = reopen(&installation.join(RETAINED), digest)?;
+    if &product != journal.identity() {
+        return Err("retained product identity differs from the installation journal".into());
+    }
+    view.require_path_binding(installation)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::installer_state::{LockedMaintenance, Phase};
     use std::{fs, os::unix::fs::symlink};
 
     fn fixture() -> Selection {
@@ -280,20 +362,28 @@ mod tests {
             .unwrap()
     }
 
+    fn product() -> Identity {
+        Identity {
+            source_sha: "f".repeat(40),
+            release_tag: "v1.1.292".into(),
+            inventory_sha256: format!("sha256:{}", "f".repeat(64)),
+        }
+    }
+
     #[test]
     fn retained_pair_is_published_only_after_verification_and_cannot_replace() {
         let owner = private_directory();
         let path = owner.path().join("retained");
         assert!(publish(&path, |_| Err("verification failed".into())).is_err());
         assert!(fs::read_dir(owner.path()).unwrap().next().is_none());
-        let digest = publish(&path, |_| {
+        let (digest, ()) = publish(&path, |_| {
             assert!(!path.exists());
-            Ok(fixture())
+            Ok((fixture(), ()))
         })
         .unwrap();
         let first = read_selection(&path, &digest).unwrap();
         assert_eq!(first.authorities, fixture().authorities);
-        assert!(publish(&path, |_| Ok(fixture())).is_err());
+        assert!(publish(&path, |_| Ok((fixture(), ()))).is_err());
         assert!(read_selection(&path, &"0".repeat(64)).is_err());
         let record = path.join(RECORD);
         let mut tampered = fs::read(&record).unwrap();
@@ -334,7 +424,7 @@ mod tests {
     fn reopened_release_requires_the_same_independent_authorities() {
         let owner = private_directory();
         let directory = owner.path().join("retained");
-        let digest = publish(&directory, |_| Ok(fixture())).unwrap();
+        let (digest, ()) = publish(&directory, |_| Ok((fixture(), ()))).unwrap();
         let verify = |args: &[String]| {
             assert_eq!(args[0], directory.to_str().unwrap());
             assert_eq!(args[3], fixture().platform_source_sha);
@@ -346,13 +436,19 @@ mod tests {
             ] {
                 assert_eq!(Path::new(&args[index]), directory.join(name));
             }
-            Ok(fixture().authorities)
+            Ok(CheckedPlatformRelease {
+                digests: fixture().authorities,
+                product: product(),
+            })
         };
         reopen_with(&directory, &digest, "/tools", "/gh", verify).unwrap();
         assert!(reopen_with(&directory, &digest, "/tools", "/gh", |_| {
             let mut changed = fixture().authorities;
             changed.application_admission_sha256 = "f".repeat(64);
-            Ok(changed)
+            Ok(CheckedPlatformRelease {
+                digests: changed,
+                product: product(),
+            })
         })
         .is_err());
         assert!(
@@ -361,5 +457,51 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn initializes_and_reopens_only_the_journal_bound_release() {
+        let owner = private_directory();
+        let installation = owner.path().join("installation");
+        let old = owner.path().join("historical");
+        assert!(initialize_with(&installation, |_| Err("verification failed".into())).is_err());
+        assert!(!installation.exists());
+        initialize_with(&installation, |directory| {
+            assert!(!installation.exists());
+            publish(directory, |_| Ok((fixture(), product())))
+        })
+        .unwrap();
+        let expected =
+            installer_release::sha256(&fs::read(installation.join(RETAINED).join(RECORD)).unwrap());
+        {
+            let view = LockedInspection::open(&installation).unwrap();
+            assert_eq!(
+                view.journal().platform_selection_sha256(),
+                Some(expected.as_str())
+            );
+            assert_eq!(view.journal().phase(), Phase::Initialized);
+            assert!(view.journal().runtime().is_none());
+        }
+        assert!(InstallerState::resume(&installation, &product()).is_err());
+        assert!(LockedMaintenance::open(&installation).is_err());
+        check_installation_with(&installation, |directory, digest| {
+            assert_eq!(directory, installation.join(RETAINED));
+            assert_eq!(digest, &expected);
+            read_selection(directory, digest)?;
+            Ok(product())
+        })
+        .unwrap();
+        assert!(check_installation_with(&installation, |_, _| {
+            Ok(Identity {
+                release_tag: "v1.1.293".into(),
+                ..product()
+            })
+        })
+        .is_err());
+        drop(InstallerState::create(&old, product()).unwrap());
+        assert!(check_installation_with(&old, |_, _| panic!(
+            "legacy journal has no platform release binding"
+        ))
+        .is_err());
     }
 }
