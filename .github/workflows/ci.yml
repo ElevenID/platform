@@ -35,3 +35,16 @@ jobs:
           sh -n install.sh
       - name: Validate independent consumer contracts
         run: python -m pytest -q
+
+  acme-client:
+    name: Rust ACME contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Select the operator Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Test the independent ACME client and OpenBao transport
+        run: cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml --workspace

@@ -1,0 +1,22 @@
+[workspace]
+members = ["crates/acme-client", "crates/openbao-http"]
+exclude = ["vendor/instant-acme"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+license = "AGPL-3.0-only"
+repository = "https://github.com/ElevenID/platform"
+rust-version = "1.95"
+
+[workspace.dependencies]
+async-trait = "0.1"
+base64 = "0.22"
+bytes = "1"
+http = "1"
+http-body-util = "0.1"
+instant-acme = { version = "=0.8.5", path = "vendor/instant-acme", default-features = false, features = ["ring", "time"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tempfile = "3"
+tokio = { version = "1.53.3", features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
