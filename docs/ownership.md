@@ -155,3 +155,15 @@ source bytes. The CLI help and the Signing Keys Dockerfile are absent from
 that archive. The CLI help stays with the operator. The development image
 contract still needs a separately authenticated Signing Keys recipe digest.
 The operator build has yet to consume the staged input directory.
+
+## Shared identity crates
+
+The platform workspace builds `marty-managed-key-reference` and
+`marty-selfhost-identity` from the [reviewed application source](https://github.com/ElevenID/marty-ui/tree/c31f35aa3cef6c3665d3bc22576520fa8aeca6d3).
+The nine imported files preserve their original bytes. The last source changes
+were `ff0ca087` for managed key references and `ee9367e7` for self-host identity.
+Both use the platform lockfile, with the application's URL and UUID versions.
+
+Application signing-keys and the Passport keyless edge still depend on their
+local crate paths. A pinned dependency adoption must qualify those callers
+alongside the operator before their local copies can be retired.
