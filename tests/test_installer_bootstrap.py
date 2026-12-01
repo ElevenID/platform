@@ -255,8 +255,10 @@ curl() { printf 'UNEXPECTED_DOWNLOAD\\n' >&2; return 91; }
 
 
 @pytest.mark.parametrize("url,status,reason", [
-    ("https://raw.githubusercontent.com/ElevenID/marty-ui/installer-channel/nightly.json",
+    ("https://api.github.com/repositories/1140864197/contents/nightly.json?ref=installer-channel",
      "404", "No public installer channel is available"),
+    ("https://github.com/ElevenID/application/releases/download/installer-admission-v1.2.3/installer-admission.json",
+     "404", "No public signed installer admission is available"),
     ("https://github.com/ElevenID/marty-ui/releases/download/installer-admission-v1.2.3/installer-admission.json",
      "404", "No public signed installer admission is available"),
     ("https://github.com/ElevenID/marty-ui/releases/download/v1.2.3-nightly.20261103.42/installer-inventory.json",
@@ -303,14 +305,23 @@ sha256sum() { printf '020468de7539ce70ef1bceaf7cde2e8c4f2ca6c3afb84642aabc5c97d9
 curl() {
     for value do url=$value; done
     while [ "$#" -gt 0 ]; do
-        case "$1" in --output) output=$2; shift 2;; *) shift;; esac
+        case "$1" in
+            --output) output=$2; shift 2;;
+            --header) accept=$2; shift 2;;
+            *) shift;;
+        esac
     done
+    case "$url" in
+        https://api.github.com/repositories/1140864197/contents/*)
+            [ "$accept" = "Accept: application/vnd.github.raw+json" ] || exit 92;;
+        *) [ "$accept" = "Accept: */*" ] || exit 92;;
+    esac
     printf 'FETCH:%s\\n' "$url" >&2
     case "$url" in
         https://github.com/jqlang/jq/releases/download/jq-1.8.1/jq-linux-amd64)
             printf '#!/bin/sh\\n[ "$1" = --version ]\\n' > "$output"
             printf 200;;
-        https://raw.githubusercontent.com/ElevenID/marty-ui/installer-channel/*|https://github.com/ElevenID/marty-ui/releases/download/*)
+        https://api.github.com/repositories/1140864197/contents/*.json\\?ref=installer-channel|https://github.com/ElevenID/marty-ui/releases/download/*)
             printf 404; return 22;;
         *) printf 'UNEXPECTED_VERIFIER_DOWNLOAD\\n' >&2; return 91;;
     esac
@@ -746,7 +757,8 @@ count=0
 fail() {{ echo "$*" >&2; exit 1; }}
 digest() {{ sha256sum < "$1" | cut -d ' ' -f 1; }}
 fetch() {{
-  [ "$1" = "https://raw.githubusercontent.com/ElevenID/marty-ui/installer-channel/nightly.json" ] || exit 90
+  [ "$1" = "https://api.github.com/repositories/1140864197/contents/nightly.json?ref=installer-channel" ] || exit 90
+  [ "$4" = "application/vnd.github.raw+json" ] || exit 91
   count=$((count+1))
   if [ "$count" = 1 ]; then cp "$fixtures/pointer" "$2"; else cp "$fixtures/pointer-again" "$2"; fi
 }}
