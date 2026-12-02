@@ -171,21 +171,18 @@ fn archive_requires_exact_regular_stored_paths_and_role_closure() {
 }
 
 fn state_fixture(selected: bool) -> (tempfile::TempDir, PathBuf, InstallerState) {
-    state_fixture_for(selected, false)
+    state_fixture_for(selected, None)
 }
 
 fn state_fixture_for(
     selected: bool,
-    platform_product: bool,
+    platform_inventory: Option<Value>,
 ) -> (tempfile::TempDir, PathBuf, InstallerState) {
     let root = tempfile::tempdir().unwrap();
     files::set_permissions(root.path(), files::Permissions::from_mode(0o700)).unwrap();
     let installation = root.path().join("installation");
-    let mut inventory: Value = serde_json::from_slice(&inventory_fixture()).unwrap();
-    if platform_product {
-        inventory["repository"] = release::APPLICATION_REPOSITORY.into();
-        inventory["release_tag"] = "v1.2.3".into();
-    }
+    let platform_product = platform_inventory.is_some();
+    let inventory = platform_inventory.unwrap_or_else(|| serde_json::from_slice(&inventory_fixture()).unwrap());
     let release_tag = inventory["release_tag"].as_str().unwrap().to_owned();
     let inventory = bytes(&inventory);
     let identity = Identity {
@@ -312,24 +309,34 @@ fn connector_requires_the_journal_bound_authenticated_receipt() {
 
 #[test]
 fn platform_connector_uses_the_retained_renamed_product() {
-    let (_root, installation, mut state) = state_fixture_for(true, true);
-    assert_eq!(
-        state
-            .with_inspection(read_product_inventory)
-            .unwrap()
-            .repository,
-        release::APPLICATION_REPOSITORY
-    );
-    bind_fixture(&installation, &mut state, true);
-    assert_eq!(
-        state.with_inspection(approved_images).unwrap(),
-        BTreeSet::from([image()])
-    );
-    private(
-        &installation.join("evidence/installer-inventory.json"),
-        &inventory_fixture(),
-    );
-    assert!(state.with_inspection(approved_images).is_err());
+    let mut historical: Value = serde_json::from_slice(&inventory_fixture()).unwrap();
+    historical["repository"] = release::APPLICATION_REPOSITORY.into();
+    historical["release_tag"] = "v1.2.3".into();
+    let mut independent = historical.clone();
+    independent["schema"] = "elevenid.operator-product-inventory/v1".into();
+    independent["artifacts"].as_array_mut().unwrap().retain(|artifact| {
+        matches!(
+            artifact["name"].as_str(),
+            Some("prepared-selfhost-bundle.zip" | "prepared-selfhost-images.json")
+        )
+    });
+
+    for (accepted, other) in [(&historical, &independent), (&independent, &historical)] {
+        let (_root, installation, mut state) = state_fixture_for(true, Some(accepted.clone()));
+        let bound = state.with_inspection(read_product_inventory).unwrap();
+        assert_eq!(bound.repository, release::APPLICATION_REPOSITORY);
+        assert_eq!(bound.schema, accepted["schema"].as_str().unwrap());
+        bind_fixture(&installation, &mut state, true);
+        assert_eq!(
+            state.with_inspection(approved_images).unwrap(),
+            BTreeSet::from([image()])
+        );
+        private(
+            &installation.join("evidence/installer-inventory.json"),
+            &bytes(other),
+        );
+        assert!(state.with_inspection(approved_images).is_err());
+    }
 }
 
 #[test]
