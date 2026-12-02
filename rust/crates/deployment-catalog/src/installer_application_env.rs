@@ -445,10 +445,9 @@ mod tests {
         })
         .unwrap()
     }
-    const COMPOSE: &str = include_str!(concat!(
-        env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
-        "/docker-compose.selfhost.prod.yml"
-    ));
+    fn compose() -> String {
+        crate::product_test_fixture::text("docker-compose.selfhost.prod.yml")
+    }
     fn parameters() -> ApplicationParameters {
         ApplicationParameters {
             installation: PathBuf::from("/private/marty $literal #path"),
@@ -494,7 +493,7 @@ mod tests {
     }
     #[test]
     fn renders_actual_example_tls_and_canonical_compose_without_secrets() {
-        let result = render(EXAMPLE, COMPOSE, &tls(), &parameters(), &images()).unwrap();
+        let result = render(EXAMPLE, &compose(), &tls(), &parameters(), &images()).unwrap();
         let text = String::from_utf8(result.env_bytes).unwrap();
         for expected in [
             "PUBLIC_DOMAIN='localhost:18443'\n",
@@ -560,7 +559,7 @@ mod tests {
         .unwrap();
         let result = render_selected(
             EXAMPLE,
-            COMPOSE,
+            &compose(),
             &tls(),
             &parameters(),
             &images(),
@@ -589,7 +588,7 @@ mod tests {
         selected_images.remove("keycloak-configurator");
         let rendered = render_selected(
             EXAMPLE,
-            COMPOSE,
+            &compose(),
             &tls(),
             &parameters(),
             &selected_images,
@@ -653,7 +652,7 @@ mod tests {
         parameters.origin = "https://api.example.com".into();
         let result = render_selected(
             EXAMPLE,
-            COMPOSE,
+            &compose(),
             &tls(),
             &parameters,
             &images(),
@@ -690,7 +689,7 @@ mod tests {
         parameters.origin = "https://unbound.example.com".into();
         assert!(render_selected(
             EXAMPLE,
-            COMPOSE,
+            &compose(),
             &tls(),
             &parameters,
             &images(),
@@ -706,7 +705,7 @@ mod tests {
         let mut p = parameters();
         p.origin = "https://marty.example.com".into();
         p.https_listener_port = 8443;
-        let result = render(EXAMPLE, COMPOSE, &tls(), &p, &images()).unwrap();
+        let result = render(EXAMPLE, &compose(), &tls(), &p, &images()).unwrap();
         let text = String::from_utf8(result.env_bytes).unwrap();
         for expected in [
             "PUBLIC_DOMAIN='marty.example.com'\n",
@@ -723,13 +722,13 @@ mod tests {
             assert!(text.contains(expected), "missing {expected}");
         }
         p.https_listener_port = 443;
-        assert!(render(EXAMPLE, COMPOSE, &tls(), &p, &images()).is_err());
+        assert!(render(EXAMPLE, &compose(), &tls(), &p, &images()).is_err());
     }
     #[test]
     fn applicant_environment_uses_the_container_group_without_changing_other_inputs() {
         use crate::installer_state::{applicant_container_group, RuntimeBinding, RuntimeProfile};
         let mut p = parameters();
-        let rootful = render(EXAMPLE, COMPOSE, &tls(), &p, &images()).unwrap();
+        let rootful = render(EXAMPLE, &compose(), &tls(), &p, &images()).unwrap();
         let rootful_text = String::from_utf8(rootful.env_bytes).unwrap();
         assert!(rootful_text.contains(&format!(
             "APPLICANT_STATE_GID='{}'\n",
@@ -748,7 +747,7 @@ mod tests {
             return;
         }
         p.applicant_container_group = applicant_container_group(&binding).unwrap();
-        let rootless = render(EXAMPLE, COMPOSE, &tls(), &p, &images()).unwrap();
+        let rootless = render(EXAMPLE, &compose(), &tls(), &p, &images()).unwrap();
         let rootless_text = String::from_utf8(rootless.env_bytes).unwrap();
         assert!(rootless_text.contains("APPLICANT_STATE_GID='0'\n"));
         assert_eq!(
@@ -776,7 +775,7 @@ mod tests {
         ] {
             let mut p = parameters();
             p.origin = origin.into();
-            assert!(render(EXAMPLE, COMPOSE, &tls(), &p, &images()).is_err());
+            assert!(render(EXAMPLE, &compose(), &tls(), &p, &images()).is_err());
         }
         for path in [
             "relative",
@@ -787,14 +786,14 @@ mod tests {
         ] {
             let mut p = parameters();
             p.installation = path.into();
-            assert!(render(EXAMPLE, COMPOSE, &tls(), &p, &images()).is_err());
+            assert!(render(EXAMPLE, &compose(), &tls(), &p, &images()).is_err());
         }
         let mut p = parameters();
         p.gateway_port = p.openbao_port;
-        assert!(render(EXAMPLE, COMPOSE, &tls(), &p, &images()).is_err());
+        assert!(render(EXAMPLE, &compose(), &tls(), &p, &images()).is_err());
         p = parameters();
         p.version = "latest".into();
-        assert!(render(EXAMPLE, COMPOSE, &tls(), &p, &images()).is_err());
+        assert!(render(EXAMPLE, &compose(), &tls(), &p, &images()).is_err());
     }
     #[test]
     fn rejects_unknown_duplicate_or_changed_example_tls_and_required_inputs() {
@@ -805,7 +804,7 @@ mod tests {
             EXAMPLE.replace("KEYCLOAK_REALM=11id", ""),
         ] {
             assert_ne!(example, EXAMPLE, "fixture mutation must change the example");
-            assert!(render(&example, COMPOSE, &tls(), &parameters(), &images()).is_err());
+            assert!(render(&example, &compose(), &tls(), &parameters(), &images()).is_err());
         }
         for fragment in [
             tls().replace("_KEY_VERSION=1", "_KEY_VERSION=2"),
@@ -817,11 +816,11 @@ mod tests {
                 tls(),
                 "fixture mutation must change the TLS fragment"
             );
-            assert!(render(EXAMPLE, COMPOSE, &fragment, &parameters(), &images()).is_err());
+            assert!(render(EXAMPLE, &compose(), &fragment, &parameters(), &images()).is_err());
         }
         assert!(render(
             EXAMPLE,
-            &format!("{COMPOSE}\nvalue: ${{UNKNOWN_REQUIRED:?missing}}"),
+            &format!("{}\nvalue: ${{UNKNOWN_REQUIRED:?missing}}", compose()),
             &tls(),
             &parameters(),
             &images()
@@ -829,10 +828,10 @@ mod tests {
         .is_err());
         let mut image = images();
         image.remove("keycloak");
-        assert!(render(EXAMPLE, COMPOSE, &tls(), &parameters(), &image).is_err());
+        assert!(render(EXAMPLE, &compose(), &tls(), &parameters(), &image).is_err());
         image = images();
         image.insert("keycloak-configurator".into(), "other".into());
-        assert!(render(EXAMPLE, COMPOSE, &tls(), &parameters(), &image).is_err());
+        assert!(render(EXAMPLE, &compose(), &tls(), &parameters(), &image).is_err());
     }
     #[test]
     fn generation_environment_changes_only_exact_admitted_secret_directory() {
