@@ -14,7 +14,12 @@ import publish_platform_candidate as publisher
 CANDIDATE = publisher.Candidate("v1.2.3", "a" * 40, 65, 2, "b" * 64, "c" * 64)
 
 
-def test_select_artifact_binds_metadata_to_exact_attempt():
+@pytest.mark.parametrize("version, name", [
+    (1, "platform-operator-candidate-65-2"),
+    (2, "platform-operator-dual-candidate-65-2"),
+])
+def test_select_artifact_binds_metadata_to_exact_attempt(version, name):
+    candidate = replace(CANDIDATE, inventory_version=version)
     repo = publisher.REPOSITORY_ID
     workflow_run = {
         "id": 65, "run_attempt": 2, "path": publisher.PLATFORM_OPERATOR_WORKFLOW,
@@ -23,7 +28,7 @@ def test_select_artifact_binds_metadata_to_exact_attempt():
         "head_repository": {"id": repo},
     }
     artifact = {
-        "id": 10, "name": "platform-operator-candidate-65-2", "expired": False,
+        "id": 10, "name": name, "expired": False,
         "workflow_run": {"id": 65, "head_sha": CANDIDATE.source, "head_branch": "main",
                          "repository_id": repo, "head_repository_id": repo},
     }
@@ -32,17 +37,21 @@ def test_select_artifact_binds_metadata_to_exact_attempt():
         def request(self, path):
             if path.endswith("/runs/65/attempts/2"):
                 return workflow_run
-            assert path.endswith("/runs/65/artifacts?name=platform-operator-candidate-65-2&per_page=100")
+            assert path.endswith(f"/runs/65/artifacts?name={name}&per_page=100")
             return {"total_count": 1, "artifacts": [artifact]}
 
-    assert publisher.candidate_artifact(Client(), CANDIDATE) == 10
+    assert publisher.candidate_artifact(Client(), candidate) == 10
+    artifact["name"] = "platform-operator-candidate-65-3"
+    with pytest.raises(ValueError, match="artifact invocation differs"):
+        publisher.candidate_artifact(Client(), candidate)
+    artifact["name"] = name
     workflow_run["run_attempt"] = 3
     with pytest.raises(ValueError, match="attempt does not match"):
-        publisher.candidate_artifact(Client(), CANDIDATE)
+        publisher.candidate_artifact(Client(), candidate)
     workflow_run["run_attempt"] = 2
     artifact["workflow_run"]["head_repository_id"] = 99
     with pytest.raises(ValueError, match="artifact invocation differs"):
-        publisher.candidate_artifact(Client(), CANDIDATE)
+        publisher.candidate_artifact(Client(), candidate)
 
 
 class ReleaseClient:
@@ -98,6 +107,15 @@ def assets(tmp_path, monkeypatch):
         (tmp_path / name).write_bytes(data)
         expected[name] = (len(data), "sha256:" + hashlib.sha256(data).hexdigest())
     return expected
+
+
+@pytest.fixture
+def dual_assets(tmp_path, assets):
+    for name in publisher.DUAL_ASSETS.keys() - publisher.ASSETS.keys():
+        data = name.encode("ascii")
+        (tmp_path / name).write_bytes(data)
+        assets[name] = (len(data), "sha256:" + hashlib.sha256(data).hexdigest())
+    return assets
 
 
 def test_publish_checks_complete_draft_and_reuses_matching_immutable_release(tmp_path, assets):
@@ -194,10 +212,57 @@ def test_staged_verification_uses_selected_pins_and_refuses_extra_assets(tmp_pat
     assert calls == [((tmp_path,), {"source_sha": candidate.source, "tag": candidate.tag,
                                    "run_id": candidate.run, "run_attempt": candidate.attempt,
                                    "product_inputs_sha256": candidate.inputs_sha,
-                                   "gh": Path("/gh"), "cosign": Path("/cosign")})]
+                                   "gh": Path("/gh"), "cosign": Path("/cosign"), "inventory_version": 1})]
     (tmp_path / publisher.RECEIPT).write_bytes(b"wrong")
     with pytest.raises(ValueError, match="selected digests"):
         publisher.staged_assets(tmp_path, candidate, Path("/gh"), Path("/cosign"))
     (tmp_path / "installer-admission.json").write_bytes(b"unexpected admission")
     with pytest.raises(ValueError, match="exactly the operator"):
         publisher.staged_assets(tmp_path, candidate, Path("/gh"), Path("/cosign"))
+
+
+def test_dual_staging_requires_both_exact_operator_proof_sets(tmp_path, dual_assets, monkeypatch):
+    candidate = replace(CANDIDATE, inventory_version=2,
+                        inventory_sha=publisher.digest(tmp_path / publisher.INVENTORY),
+                        inputs_sha=publisher.digest(tmp_path / publisher.RECEIPT))
+    calls = []
+    monkeypatch.setattr(publisher, "verify_operator", lambda *a, **kw: calls.append(kw["inventory_version"]))
+    assert publisher.staged_assets(tmp_path, candidate, Path("/gh"), Path("/cosign")) == dual_assets
+    assert calls == [2]
+    with pytest.raises(ValueError, match="exactly the operator"):
+        publisher.staged_assets(tmp_path, replace(candidate, inventory_version=1), Path("/gh"), Path("/cosign"))
+    (tmp_path / (publisher.ARM64_OPERATOR + ".sigstore.json")).unlink()
+    with pytest.raises(ValueError, match="exactly the operator"):
+        publisher.staged_assets(tmp_path, candidate, Path("/gh"), Path("/cosign"))
+
+
+def test_dual_publication_checks_both_static_binaries_before_git_writes(tmp_path, dual_assets, monkeypatch):
+    candidate = replace(CANDIDATE, inventory_version=2)
+    assert "Operator inventory version: 2" in candidate.marker
+    assert "Operator inventory version" not in CANDIDATE.marker
+    platform_checks = []
+
+    def check_static(path, *, architecture="amd64"):
+        platform_checks.append((path.name, architecture))
+        if architecture == "arm64":
+            raise ValueError("arm64 operator is not static")
+
+    monkeypatch.setattr(publisher, "require_static_operator", check_static)
+    client = ReleaseClient()
+    with pytest.raises(ValueError, match="arm64 operator is not static"):
+        publisher.publish(client, tmp_path, candidate, dual_assets)
+    assert platform_checks == [(publisher.OPERATOR, "amd64"), (publisher.ARM64_OPERATOR, "arm64")]
+    assert not client.mutations
+    monkeypatch.setattr(publisher, "require_static_operator", lambda *args, **kwargs: None)
+    assert publisher.publish(client, tmp_path, candidate, dual_assets) == 5
+    assert len(client.release["assets"]) == 10
+
+
+def test_dual_candidate_cannot_replace_published_legacy_release(tmp_path, dual_assets):
+    legacy = {name: dual_assets[name] for name in publisher.ASSETS}
+    client = ReleaseClient()
+    assert publisher.publish(client, tmp_path, CANDIDATE, legacy) == 5
+    client.mutations.clear()
+    with pytest.raises(ValueError, match="missing exact assets"):
+        publisher.publish(client, tmp_path, replace(CANDIDATE, inventory_version=2), dual_assets)
+    assert not client.mutations
