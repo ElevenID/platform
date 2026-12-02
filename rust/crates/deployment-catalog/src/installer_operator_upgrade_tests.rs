@@ -325,6 +325,115 @@ fn compiled_contract_and_arguments_exclude_product_schema_and_authority_changes(
 }
 
 #[test]
+fn retained_nightly_preflight_binds_candidate_producer_and_exact_operator() {
+    let tag = "v1.1.293-nightly.20261128.46198325963";
+    let binary = b"synthetic operator";
+    let files = release_files(ORIGINAL_SOURCE, tag, binary);
+    let bytes = &files["installer-inventory.json"];
+    let hash = release::sha256(bytes);
+    let operator = release::sha256(binary);
+    let identity = Identity {
+        source_sha: ORIGINAL_SOURCE.into(),
+        release_tag: tag.into(),
+        inventory_sha256: format!("sha256:{hash}"),
+    };
+    let scope = crate::installer_state::CandidateTestScope {
+        inventory_sha256: hash,
+        build_run_id: 42,
+        build_run_attempt: 1,
+    };
+    assert!(bind_retained_nightly(bytes, &identity, &scope, &operator).is_ok());
+    assert!(bind_retained_nightly(bytes, &identity, &scope, &"0".repeat(64)).is_err());
+    let mut changed = scope.clone();
+    changed.build_run_attempt = 2;
+    assert!(bind_retained_nightly(bytes, &identity, &changed, &operator).is_err());
+    let mut changed = identity;
+    changed.source_sha = "f".repeat(40);
+    assert!(bind_retained_nightly(bytes, &changed, &scope, &operator).is_err());
+}
+
+#[test]
+fn retained_nightly_preflight_has_observation_arguments_only() {
+    let mut args: Vec<String> = [
+        "preflight-retained-nightly",
+        "--install-dir",
+        "/private/install",
+        "--tools-dir",
+        "/private/tools",
+        "--gh-bin",
+        "/private/gh",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    assert!(arguments(&args).is_ok());
+    args.extend(["--target-assets".into(), "/private/target".into()]);
+    assert!(arguments(&args).is_err());
+}
+
+#[test]
+fn target_preflight_requires_the_signed_assets_and_has_no_attempt_override() {
+    let args: Vec<String> = [
+        "preflight-target",
+        "--install-dir",
+        "/private/install",
+        "--target-assets",
+        "/private/assets",
+        "--tools-dir",
+        "/private/tools",
+        "--gh-bin",
+        "/private/gh",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    assert!(arguments(&args).is_ok_and(|parsed| parsed.action == Action::PreflightTarget));
+    let mut without_assets = args.clone();
+    without_assets.drain(3..5);
+    assert!(arguments(&without_assets).is_err());
+    let mut with_sequence = args;
+    with_sequence.extend(["--sequence".into(), "1".into()]);
+    assert!(arguments(&with_sequence).is_err());
+}
+
+#[test]
+fn retained_nightly_takeover_requires_exact_transition_and_target_admission() {
+    let f = Fixture::new();
+    let mut intent = f.intent.clone();
+    let mut base = intent.retained.clone();
+    base.original_operator.admission_sha256 = None;
+    base.lifecycle_configuration_sha256 = RECOVERY_NIGHTLY_LIFECYCLE.into();
+    intent.retained = base.clone();
+    intent.compatibility = retained_contract(&base);
+    intent.transition = Transition {
+        session_sha256: RECOVERY_NIGHTLY_GENERATION.into(),
+        generation_selector_sha256: Some(RECOVERY_NIGHTLY_SELECTOR.into()),
+        resources_sha256: RECOVERY_NIGHTLY_RESOURCES.into(),
+    };
+    let predecessor = &base.original_operator;
+    assert!(validate_intent(&intent, &base, None, predecessor).is_ok());
+    for changed in 0..4 {
+        let mut candidate = intent.clone();
+        match changed {
+            0 => candidate.transition.session_sha256 = "1".repeat(64),
+            1 => candidate.transition.generation_selector_sha256 = None,
+            2 => candidate.transition.resources_sha256 = "2".repeat(64),
+            _ => candidate.target.admission_sha256 = None,
+        }
+        assert!(validate_intent(&candidate, &base, None, predecessor).is_err());
+    }
+    let next = Selector {
+        schema: "elevenid.installer-operator-owner/v1".into(),
+        installation_id: base.installation_id,
+        sequence: 1,
+        intent_sha256: "a".repeat(64),
+        staged_sha256: "b".repeat(64),
+    };
+    intent.previous = Some(next.clone());
+    assert!(validate_intent(&intent, &base, Some(&next), predecessor).is_err());
+}
+
+#[test]
 fn compatibility_rejects_wrong_owner_model_runtime_contract_and_replay() {
     let f = Fixture::new();
     validate_intent(

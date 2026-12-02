@@ -3,6 +3,23 @@ use crate::installer_state::Identity;
 use serde_json::json;
 use std::os::unix::fs::{symlink, PermissionsExt};
 
+#[test]
+fn retired_login_fields_require_an_exact_retained_projection() {
+    let original = json!({
+        "CREDENTIAL_LOGIN_POLICY_ID": "old-policy",
+        "CREDENTIAL_LOGIN_CREATE_USERS": "false",
+    });
+    let env = original.as_object().unwrap();
+    let sha = digest(
+        br#"{"CREDENTIAL_LOGIN_CREATE_USERS":"false","CREDENTIAL_LOGIN_POLICY_ID":"old-policy"}"#,
+    );
+    assert!(require_retained_login_fields(env, None).is_err());
+    assert!(require_retained_login_fields(env, Some(&sha)).is_ok());
+    let mut changed = env.clone();
+    changed.insert("CREDENTIAL_LOGIN_CREATE_USERS".into(), json!("true"));
+    assert!(require_retained_login_fields(&changed, Some(&sha)).is_err());
+}
+
 fn private_file(path: &Path, raw: &[u8]) {
     std::fs::write(path, raw).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();

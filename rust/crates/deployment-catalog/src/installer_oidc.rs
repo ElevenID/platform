@@ -6,7 +6,7 @@
 use crate::{
     installer_compose::ComposeInputs,
     installer_host_fs as fs,
-    installer_state::{InstallerState, Journal, LockedInspection, Phase},
+    installer_state::{ExecutionScope, InstallerState, Journal, LockedInspection, Phase},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,6 +24,20 @@ pub(crate) const RECORD: &str = "external-oidc-selection.json";
 pub(crate) const LAYER: &str = "deploy-config/compose/selfhost-installer/compose.external-oidc.yml";
 const SECRET: &str = "external_oidc_client_secret";
 const DEFAULT_SCOPES: &str = "openid,profile,email";
+const RETIRED_LOGIN_FIELDS: [&str; 7] = [
+    "CREDENTIAL_LOGIN_MODE",
+    "CREDENTIAL_LOGIN_POLICY_ID",
+    "CREDENTIAL_LOGIN_TRUST_PROFILE_ID",
+    "CREDENTIAL_LOGIN_TRUST_FRAMEWORK_ID",
+    "CREDENTIAL_LOGIN_ISSUER_DID",
+    "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER",
+    "CREDENTIAL_LOGIN_CREATE_USERS",
+];
+const RETAINED_NIGHTLY_SOURCE: &str = "18ad7bf5123dd1edc3518f9d4bc742ff5a0e92cf";
+const RETAINED_NIGHTLY_INVENTORY: &str =
+    "fe082b0b3c73b840a84987000a5d685f318db6ea3cd307ad50f2699e3e7ea4c7";
+const RETAINED_NIGHTLY_LOGIN_SHA256: &str =
+    "844658f0147b57d06caf532a587315775d0ab15936e99d2c3ceb8a5f55dae453";
 
 fn require(condition: bool) -> Result<()> {
     if condition {
@@ -726,7 +740,34 @@ impl Selection {
                 .is_some_and(|raw| fingerprint(raw) == self.secret),
         )
     }
-    pub(crate) fn validate_model(&self, model: &Value) -> Result<()> {
+    #[cfg(test)]
+    fn validate_model(&self, model: &Value) -> Result<()> {
+        self.validate_model_with_retained_login(model, None)
+    }
+
+    pub(crate) fn validate_model_for_inputs(
+        &self,
+        inputs: &ComposeInputs,
+        model: &Value,
+    ) -> Result<()> {
+        let retained = if RETIRED_LOGIN_FIELDS.iter().any(|&field| {
+            model["services"]["auth"]["environment"]
+                .get(field)
+                .is_some()
+        }) {
+            let journal = InstallerState::inspect(&inputs.installation)?;
+            retained_nightly_login(&journal)
+        } else {
+            None
+        };
+        self.validate_model_with_retained_login(model, retained)
+    }
+
+    fn validate_model_with_retained_login(
+        &self,
+        model: &Value,
+        retained_login_sha256: Option<&str>,
+    ) -> Result<()> {
         let services = model["services"].as_object().ok_or(REFUSED)?;
         require(
             !services.contains_key("keycloak") && !services.contains_key("keycloak-configurator"),
@@ -777,19 +818,36 @@ impl Selection {
                     .is_none_or(|value| value.is_null() || value == ""),
             )?;
         }
-        for retired in [
-            "CREDENTIAL_LOGIN_MODE",
-            "CREDENTIAL_LOGIN_POLICY_ID",
-            "CREDENTIAL_LOGIN_TRUST_PROFILE_ID",
-            "CREDENTIAL_LOGIN_TRUST_FRAMEWORK_ID",
-            "CREDENTIAL_LOGIN_ISSUER_DID",
-            "CREDENTIAL_LOGIN_REQUIRE_EXISTING_KEYCLOAK_USER",
-            "CREDENTIAL_LOGIN_CREATE_USERS",
-        ] {
-            require(!env.contains_key(retired))?;
-        }
-        Ok(())
+        require_retained_login_fields(env, retained_login_sha256)
     }
+}
+
+fn retained_nightly_login(journal: &Journal) -> Option<&'static str> {
+    // This attested nightly keeps its original product model during recovery.
+    // The pinned environment projection matches its retained initial and
+    // feature-producer sessions.
+    let ExecutionScope::CandidateTest(scope) = journal.execution_scope() else {
+        return None;
+    };
+    (journal.identity().source_sha == RETAINED_NIGHTLY_SOURCE
+        && scope.inventory_sha256 == RETAINED_NIGHTLY_INVENTORY
+        && journal.identity().inventory_sha256 == format!("sha256:{RETAINED_NIGHTLY_INVENTORY}"))
+    .then_some(RETAINED_NIGHTLY_LOGIN_SHA256)
+}
+
+fn require_retained_login_fields(
+    env: &serde_json::Map<String, Value>,
+    expected_sha256: Option<&str>,
+) -> Result<()> {
+    let fields: BTreeMap<_, _> = RETIRED_LOGIN_FIELDS
+        .into_iter()
+        .filter_map(|key| env.get(key).map(|value| (key, value)))
+        .collect();
+    if fields.is_empty() {
+        return Ok(());
+    }
+    let bytes = serde_json::to_vec(&fields).map_err(|_| REFUSED)?;
+    require(expected_sha256 == Some(digest(&bytes).as_str()))
 }
 
 #[cfg(test)]
