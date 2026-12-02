@@ -6,7 +6,7 @@
 
 use crate::installer_release::{APPLICATION_REPOSITORY, REPOSITORY};
 use reqwest::{redirect::Policy, Client, Url};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::CString,
@@ -20,10 +20,15 @@ use std::{
     time::Duration,
 };
 
+use tokio::sync::OnceCell;
+
 pub type Result<T> = std::result::Result<T, String>;
 const RECORD_LIMIT: u64 = 65536;
 const SIDECAR_LIMIT: u64 = 1024 * 1024;
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
+const ROUTE_TIMEOUT: Duration = Duration::from_secs(30);
+const ROUTE_URL: &str = "https://api.github.com/repositories/1140864197";
+const ROUTE_REFUSED: &str = "retained application release route differs";
 
 #[derive(Debug, Serialize)]
 pub struct DownloadReceipt {
@@ -98,7 +103,9 @@ fn release_asset_path(path: &str) -> Option<&str> {
 }
 
 fn allowed_delivery(url: &Url, requested: &Url) -> bool {
-    if url.scheme() != "https"
+    if requested.host_str() != Some("github.com")
+        || release_asset_path(requested.path()).is_none()
+        || url.scheme() != "https"
         || !url.username().is_empty()
         || url.password().is_some()
         || url.fragment().is_some()
@@ -107,8 +114,7 @@ fn allowed_delivery(url: &Url, requested: &Url) -> bool {
         return false;
     }
     match url.host_str() {
-        Some("github.com") => release_asset_path(requested.path())
-            .is_some_and(|asset| release_asset_path(url.path()) == Some(asset)),
+        Some("github.com") => url.path() == requested.path(),
         Some(
             "release-assets.githubusercontent.com"
             | "objects.githubusercontent.com"
@@ -252,9 +258,29 @@ impl Transfer {
     }
 }
 
+#[derive(Deserialize)]
+struct RepositoryIdentity {
+    id: u64,
+    node_id: String,
+    full_name: String,
+}
+
+fn product_route(bytes: &[u8], producer: &str) -> Result<&'static str> {
+    let identity: RepositoryIdentity = serde_json::from_slice(bytes).map_err(|_| ROUTE_REFUSED)?;
+    if identity.id != 1140864197 || identity.node_id != "R_kgDORAA0xQ" {
+        return Err(ROUTE_REFUSED.into());
+    }
+    match (producer, identity.full_name.as_str()) {
+        (REPOSITORY, REPOSITORY) => Ok(REPOSITORY),
+        (REPOSITORY | APPLICATION_REPOSITORY, APPLICATION_REPOSITORY) => Ok(APPLICATION_REPOSITORY),
+        _ => Err(ROUTE_REFUSED.into()),
+    }
+}
+
 pub struct GitHubReleaseFetcher {
     client: Client,
     repository: &'static str,
+    route: OnceCell<&'static str>,
 }
 impl GitHubReleaseFetcher {
     pub fn new() -> Result<Self> {
@@ -291,8 +317,48 @@ impl GitHubReleaseFetcher {
             }))
             .build()
             .map_err(|_| "cannot initialize public HTTPS downloader")?;
-        Ok(Self { client, repository })
+        Ok(Self {
+            client,
+            repository,
+            route: OnceCell::new(),
+        })
     }
+
+    async fn resolve_product_route(&self) -> Result<&'static str> {
+        tokio::time::timeout(ROUTE_TIMEOUT, async {
+            let mut response = self
+                .client
+                .get(ROUTE_URL)
+                .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+                .header(reqwest::header::ACCEPT_ENCODING, "identity")
+                .send()
+                .await
+                .map_err(|_| "public application repository lookup failed")?;
+            if response.status() != reqwest::StatusCode::OK
+                || response.url().as_str() != ROUTE_URL
+                || response
+                    .content_length()
+                    .is_some_and(|size| size > RECORD_LIMIT)
+            {
+                return Err(ROUTE_REFUSED.into());
+            }
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(|_| "public application repository lookup interrupted")?
+            {
+                if chunk.len() > RECORD_LIMIT as usize - bytes.len() {
+                    return Err(ROUTE_REFUSED.into());
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            product_route(&bytes, self.repository)
+        })
+        .await
+        .map_err(|_| "public application repository lookup timed out".to_owned())?
+    }
+
     pub async fn fetch_verified(
         &self,
         tag: &str,
@@ -366,7 +432,16 @@ impl GitHubReleaseFetcher {
         limit: u64,
         expected: Option<(u64, &str)>,
     ) -> Result<DownloadReceipt> {
-        let url = asset_url(self.repository, tag, asset)?;
+        let requested = asset_url(self.repository, tag, asset)?;
+        let route = *self
+            .route
+            .get_or_try_init(|| self.resolve_product_route())
+            .await?;
+        let url = if route == self.repository {
+            requested
+        } else {
+            asset_url(route, tag, asset)?
+        };
         let mut output = PartialOutput::create(destination)?;
         // Outer deadline includes response consumption, not just connection.
         tokio::time::timeout(TOTAL_TIMEOUT, async {
@@ -487,7 +562,6 @@ mod tests {
         let requested = asset_url(REPOSITORY, "v1.2.3", "install.sh").unwrap();
         for accepted in [
             "https://github.com/ElevenID/marty-ui/releases/download/v1.2.3/install.sh",
-            "https://github.com/ElevenID/application/releases/download/v1.2.3/install.sh",
             "https://release-assets.githubusercontent.com/asset?signature=opaque",
             "https://objects.githubusercontent.com/asset",
         ] {
@@ -500,6 +574,7 @@ mod tests {
             "https://user:password@github.com/ElevenID/marty-ui/releases/download/x/y",
             "https://github.com:8443/ElevenID/marty-ui/releases/download/x/y",
             "https://github.com/other/repository/releases/download/x/y",
+            "https://github.com/ElevenID/application/releases/download/v1.2.3/install.sh",
             "https://github.com/ElevenID/application/releases/download/v1.2.4/install.sh",
             "https://github.com/ElevenID/application/releases/download/v1.2.3/installer-inventory.json",
             "https://github.com/login",
@@ -509,6 +584,36 @@ mod tests {
         }
         assert!(GitHubReleaseFetcher::for_product(APPLICATION_REPOSITORY).is_ok());
         assert!(GitHubReleaseFetcher::for_product("ElevenID/platform").is_err());
+    }
+    #[test]
+    fn retained_route_keeps_the_exact_producer_separate() {
+        let metadata = |id, node, name| {
+            serde_json::to_vec(&serde_json::json!({"id": id, "node_id": node, "full_name": name}))
+                .unwrap()
+        };
+        let old = metadata(1140864197_u64, "R_kgDORAA0xQ", REPOSITORY);
+        let new = metadata(1140864197_u64, "R_kgDORAA0xQ", APPLICATION_REPOSITORY);
+        assert_eq!(product_route(&old, REPOSITORY).unwrap(), REPOSITORY);
+        assert_eq!(
+            product_route(&new, REPOSITORY).unwrap(),
+            APPLICATION_REPOSITORY
+        );
+        assert_eq!(
+            product_route(&new, APPLICATION_REPOSITORY).unwrap(),
+            APPLICATION_REPOSITORY
+        );
+        assert!(product_route(&old, APPLICATION_REPOSITORY).is_err());
+        assert!(product_route(&new, "ElevenID/platform").is_err());
+        for mismatched in [
+            metadata(1140864198_u64, "R_kgDORAA0xQ", APPLICATION_REPOSITORY),
+            metadata(1140864197_u64, "incorrect", APPLICATION_REPOSITORY),
+            metadata(1140864197_u64, "R_kgDORAA0xQ", "Other/application"),
+        ] {
+            assert!(product_route(&mismatched, REPOSITORY).is_err());
+        }
+        let identity = Url::parse(ROUTE_URL).unwrap();
+        let download = Url::parse("https://release-assets.githubusercontent.com/asset").unwrap();
+        assert!(!allowed_delivery(&download, &identity));
     }
     #[test]
     fn exact_size_hash_and_stream_bound_are_enforced() {
