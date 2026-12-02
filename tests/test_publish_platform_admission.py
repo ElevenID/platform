@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import publish_platform_admission as publisher
-from test_publish_platform_candidate import ReleaseClient
+from test_publish_platform_candidate import ReleaseClient, publisher as release_publisher
 
 
 class Client(ReleaseClient):
@@ -68,15 +68,20 @@ def inputs(tmp_path, monkeypatch):
         assert url.endswith(f"/v0.1.6/{publisher.INVENTORY}") and size == len(inventory)
         output.write_bytes(inventory)
 
-    def public(candidate, assets, root):
-        assert candidate.tag == "installer-admission-v0.1.6"
-        assert assets.keys() == publisher.ASSETS.keys() and root == tmp_path
-        reads.append(assets)
+    def public(url, output, maximum, home, run):
+        base = "https://github.com/ElevenID/platform/releases/download/installer-admission-v0.1.6/"
+        assert url.startswith(base)
+        name = url.removeprefix(base)
+        assert name in publisher.ASSETS
+        data = (directory / name).read_bytes()
+        assert maximum == len(data)
+        reads.append(name)
+        output.write_bytes(data)
 
     monkeypatch.setattr(publisher, "verify_tools", lambda *args: None)
     monkeypatch.setattr(publisher, "verify_subject", lambda *args, **kwargs: None)
     monkeypatch.setattr(publisher, "anonymous_download", coordinate)
-    monkeypatch.setattr(publisher, "verify_public_assets", public)
+    monkeypatch.setattr(release_publisher, "anonymous_download", public)
     return {"client": client, "directory": directory, "publication": publication, "artifact_id": 3,
             "gh": tmp_path / "gh", "cosign": tmp_path / "cosign"}, reads
 
@@ -92,7 +97,7 @@ def test_publishes_only_the_immutable_admission_coordinate_and_reads_back_on_ret
     client.mutations.clear()
     assert publisher.publish(**options) == result
     assert client.mutations == []
-    assert len(reads) == 2
+    assert reads == list(publisher.ASSETS) * 2
 
 
 def test_resumes_exact_draft_after_policy_recovers(inputs):
@@ -109,7 +114,7 @@ def test_resumes_exact_draft_after_policy_recovers(inputs):
     assert client.mutations == [("PATCH", f"{publisher.REPO}/releases/5")]
 
 
-@pytest.mark.parametrize("fault", ["wrong-inventory", "wrong-admission", "mutable-operator", "wrong-artifact", "extra-file"])
+@pytest.mark.parametrize("fault", ["wrong-inventory", "wrong-admission", "mutable-operator", "wrong-coordinate", "wrong-artifact", "extra-file"])
 def test_refuses_a_changed_pair_or_archive_before_any_mutation(inputs, fault):
     options, reads = inputs
     client = options["client"]
@@ -119,6 +124,8 @@ def test_refuses_a_changed_pair_or_archive_before_any_mutation(inputs, fault):
         options["publication"] = replace(options["publication"], product_admission_sha="0" * 64)
     elif fault == "mutable-operator":
         client.operator_release["immutable"] = False
+    elif fault == "wrong-coordinate":
+        client.operator_release["tag_name"] = "v0.1.7"
     elif fault == "wrong-artifact":
         client.archive["workflow_run"]["head_repository_id"] = 99
     else:
@@ -131,14 +138,16 @@ def test_refuses_a_changed_pair_or_archive_before_any_mutation(inputs, fault):
 def test_readback_failure_can_retry_without_mutation(inputs, monkeypatch):
     options, reads = inputs
     client = options["client"]
-    successful_read = publisher.verify_public_assets
-    def report_failure(*args):
-        raise ValueError("unexpected anonymous digest")
-    monkeypatch.setattr(publisher, "verify_public_assets", report_failure)
-    with pytest.raises(ValueError, match="unexpected anonymous digest"):
+    successful_read = release_publisher.anonymous_download
+
+    def report_failure(url, output, maximum, home, run):
+        output.write_bytes(b"unexpected anonymous bytes")
+
+    monkeypatch.setattr(release_publisher, "anonymous_download", report_failure)
+    with pytest.raises(ValueError, match="anonymous candidate asset differs"):
         publisher.publish(**options)
     assert client.release["immutable"] and not reads
     client.mutations.clear()
-    monkeypatch.setattr(publisher, "verify_public_assets", successful_read)
+    monkeypatch.setattr(release_publisher, "anonymous_download", successful_read)
     assert publisher.publish(**options)["anonymous_readback_verified"]
-    assert not client.mutations and len(reads) == 1
+    assert not client.mutations and reads == list(publisher.ASSETS)
