@@ -26,14 +26,22 @@ use platform_operator_inventory::{Selection, Version};
 pub(crate) fn read_product_inventory(
     view: &crate::installer_state::LockedInspection,
 ) -> Result<release::Inventory> {
-    let journal = view.journal();
-    let bytes = view.read_evidence("installer-inventory.json")?;
+    parse_bound_product_inventory(
+        &view.read_evidence("installer-inventory.json")?,
+        view.journal(),
+    )
+}
+
+pub(crate) fn parse_bound_product_inventory(
+    bytes: &[u8],
+    journal: &crate::installer_state::Journal,
+) -> Result<release::Inventory> {
     let inventory = if journal.platform_selection_sha256().is_some() {
-        release::parse_platform_product_inventory(&bytes)?
+        release::parse_platform_product_inventory(bytes)?
     } else {
-        release::parse_inventory(&bytes)?
+        release::parse_inventory(bytes)?
     };
-    if format!("sha256:{}", release::sha256(&bytes)) != journal.identity().inventory_sha256
+    if format!("sha256:{}", release::sha256(bytes)) != journal.identity().inventory_sha256
         || inventory.source_sha != journal.identity().source_sha
         || inventory.release_tag != journal.identity().release_tag
     {

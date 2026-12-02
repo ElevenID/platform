@@ -171,25 +171,46 @@ fn archive_requires_exact_regular_stored_paths_and_role_closure() {
 }
 
 fn state_fixture(selected: bool) -> (tempfile::TempDir, PathBuf, InstallerState) {
+    state_fixture_for(selected, false)
+}
+
+fn state_fixture_for(
+    selected: bool,
+    platform_product: bool,
+) -> (tempfile::TempDir, PathBuf, InstallerState) {
     let root = tempfile::tempdir().unwrap();
     files::set_permissions(root.path(), files::Permissions::from_mode(0o700)).unwrap();
     let installation = root.path().join("installation");
-    let inventory = inventory_fixture();
-    let mut state = InstallerState::create(
-        &installation,
-        Identity {
-            source_sha: "a".repeat(40),
-            release_tag: "v1.2.3-nightly.20261031.42".into(),
-            inventory_sha256: format!("sha256:{}", release::sha256(&inventory)),
-        },
-    )
+    let mut inventory: Value = serde_json::from_slice(&inventory_fixture()).unwrap();
+    if platform_product {
+        inventory["repository"] = release::APPLICATION_REPOSITORY.into();
+        inventory["release_tag"] = "v1.2.3".into();
+    }
+    let release_tag = inventory["release_tag"].as_str().unwrap().to_owned();
+    let inventory = bytes(&inventory);
+    let identity = Identity {
+        source_sha: "a".repeat(40),
+        release_tag,
+        inventory_sha256: format!("sha256:{}", release::sha256(&inventory)),
+    };
+    let mut state = if platform_product {
+        InstallerState::create_platform_initialized(&installation, identity, "1".repeat(64), None)
+    } else {
+        InstallerState::create(&installation, identity)
+    }
     .unwrap();
     state.create_private_directory("evidence").unwrap();
     state.create_private_directory("downloads").unwrap();
     state
         .write_evidence("installer-inventory.json", &inventory)
         .unwrap();
-    state.advance(Phase::Verified).unwrap();
+    if platform_product {
+        state
+            .record_platform_bundle_validation("2".repeat(64), None)
+            .unwrap();
+    } else {
+        state.advance(Phase::Verified).unwrap();
+    }
     let hosting = if selected {
         let token = root.path().join("token");
         private(&token, b"private-test-token-123456789\n");
@@ -220,7 +241,12 @@ fn bind_fixture(installation: &Path, state: &mut InstallerState, bind: bool) -> 
         DIRECTORY,
     )
     .unwrap();
-    let (value, archive, sbom) = package();
+    let (mut value, archive, sbom) = package();
+    let inventory = state.with_inspection(read_product_inventory).unwrap();
+    value["release_tag"] = inventory.release_tag.clone().into();
+    value["signer_workflow"] = release::build_workflow(&inventory.release_tag)
+        .unwrap()
+        .into();
     let raw = bytes(&value);
     let mut assets = BTreeMap::new();
     for (name, data) in [(MANIFEST, raw), (ARCHIVE, archive), (SBOM, sbom)] {
@@ -245,11 +271,7 @@ fn bind_fixture(installation: &Path, state: &mut InstallerState, bind: bool) -> 
             );
         }
     }
-    let manifest = manifest(
-        &bytes(&value),
-        &release::parse_inventory(&inventory_fixture()).unwrap(),
-    )
-    .unwrap();
+    let manifest = manifest(&bytes(&value), &inventory).unwrap();
     extract(
         &directory,
         &payload(&files::read(directory.join(ARCHIVE)).unwrap(), &manifest).unwrap(),
@@ -285,6 +307,28 @@ fn connector_requires_the_journal_bound_authenticated_receipt() {
     let (_root, installation, mut state) = state_fixture(true);
     assert!(state.with_inspection(approved_images).is_err());
     bind_fixture(&installation, &mut state, false);
+    assert!(state.with_inspection(approved_images).is_err());
+}
+
+#[test]
+fn platform_connector_uses_the_retained_renamed_product() {
+    let (_root, installation, mut state) = state_fixture_for(true, true);
+    assert_eq!(
+        state
+            .with_inspection(read_product_inventory)
+            .unwrap()
+            .repository,
+        release::APPLICATION_REPOSITORY
+    );
+    bind_fixture(&installation, &mut state, true);
+    assert_eq!(
+        state.with_inspection(approved_images).unwrap(),
+        BTreeSet::from([image()])
+    );
+    private(
+        &installation.join("evidence/installer-inventory.json"),
+        &inventory_fixture(),
+    );
     assert!(state.with_inspection(approved_images).is_err());
 }
 
