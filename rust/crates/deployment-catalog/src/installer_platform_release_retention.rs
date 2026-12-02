@@ -9,7 +9,9 @@ use crate::{
     installer_host_fs::{self as host_fs, RenameMode},
     installer_prepare, installer_release,
     installer_runtime::{private_parent, DockerObservation, DockerRunner},
-    installer_state::{Identity, InstallerState, LockedInspection, RuntimeBinding, RuntimeProfile},
+    installer_state::{
+        Identity, InstallerState, LockedInspection, Phase, RuntimeBinding, RuntimeProfile,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -734,6 +736,33 @@ pub(super) fn check_installation(
     gh: &str,
     pairing: Pairing,
 ) -> Result<()> {
+    with_verified_installation(installation, stage, gh, pairing, |_, _, _, _| Ok(()))
+}
+
+/// Bind an observer to a verified installation checkpoint without invoking Docker.
+pub(super) fn observe_candidate(
+    installation: &Path,
+    stage: &str,
+    gh: &str,
+) -> Result<serde_json::Value> {
+    with_verified_installation(
+        installation,
+        stage,
+        gh,
+        Pairing::Candidate,
+        |view, directory, digest, checked| {
+            candidate_observation(view, directory, digest, &checked.operator_sha256)
+        },
+    )
+}
+
+fn with_verified_installation<T>(
+    installation: &Path,
+    stage: &str,
+    gh: &str,
+    pairing: Pairing,
+    observe: impl FnOnce(&LockedInspection, &Path, &str, &CheckedPlatformRelease) -> Result<T>,
+) -> Result<T> {
     check_installation_with(installation, |view, directory, digest| {
         let checked = match pairing {
             Pairing::Promoted => reopen_with(directory, digest, stage, gh, check_platform_release)?,
@@ -743,8 +772,58 @@ pub(super) fn check_installation(
         };
         verify_prepared_bundle(view, installation, &checked)?;
         verify_retained_runtime(view, installation, &checked.operator_sha256)?;
-        Ok(checked.product)
+        let result = observe(view, directory, digest, &checked)?;
+        Ok((checked.product, result))
     })
+}
+
+fn candidate_observation(
+    view: &LockedInspection,
+    directory: &Path,
+    digest: &str,
+    operator: &str,
+) -> Result<serde_json::Value> {
+    let journal = view.journal();
+    let selection = read_selection(directory, digest)?;
+    let Authority::Candidate(authority) = selection.authorities else {
+        return Err("installation does not retain a platform candidate".into());
+    };
+    let Some(runtime) = journal.runtime() else {
+        return Err("candidate observation requires a retained rootless runtime".into());
+    };
+    if runtime.profile != RuntimeProfile::Rootless || journal.phase() != Phase::Provisioning {
+        return Err(
+            "candidate observation requires a rootless installation in Provisioning".into(),
+        );
+    }
+    let bundle = journal
+        .platform_bundle_validation_sha256()
+        .ok_or("candidate bundle validation is absent")?;
+    let preflight = journal
+        .platform_runtime_preflight_sha256()
+        .ok_or("candidate runtime preflight is absent")?;
+    Ok(serde_json::json!({
+        "schema": "elevenid.platform-installed-candidate-observation/v1",
+        "installation_id": journal.installation_id(),
+        "installation_revision": journal.revision(),
+        "engine_id": runtime.engine_id,
+        "phase": journal.phase(),
+        "platform": {
+            "source_sha": selection.platform_source_sha,
+            "release_tag": selection.platform_release_tag,
+            "run_id": selection.platform_run_id.parse::<u64>().map_err(|_| "invalid platform run ID")?,
+            "run_attempt": selection.platform_run_attempt.parse::<u64>().map_err(|_| "invalid platform run attempt")?,
+            "operator_sha256": operator,
+            "inventory_sha256": authority.operator_inventory_sha256,
+            "product_inputs_sha256": selection.product_inputs_sha256,
+        },
+        "product": journal.identity(),
+        "retained_selection_sha256": digest,
+        "bundle_validation_sha256": bundle,
+        "runtime_preflight_sha256": preflight,
+        "installation_ready": false,
+        "live_runtime_checked": false,
+    }))
 }
 
 pub(crate) fn require_candidate_selection(
@@ -839,27 +918,28 @@ pub(crate) fn bound_platform_operator(view: &LockedInspection) -> Result<Option<
     Ok(None)
 }
 
-fn check_installation_with(
+fn check_installation_with<T>(
     installation: &Path,
-    reopen: impl FnOnce(&LockedInspection, &Path, &str) -> Result<Identity>,
-) -> Result<()> {
+    reopen: impl FnOnce(&LockedInspection, &Path, &str) -> Result<(Identity, T)>,
+) -> Result<T> {
     let view = LockedInspection::open(installation)?;
     view.require_path_binding(installation)?;
     let journal = view.journal();
     let digest = journal
         .platform_selection_sha256()
         .ok_or("installation has no retained platform release binding")?;
-    let product = reopen(&view, &installation.join(RETAINED), digest)?;
+    let (product, result) = reopen(&view, &installation.join(RETAINED), digest)?;
     if &product != journal.identity() {
         return Err("retained product identity differs from the installation journal".into());
     }
-    view.require_path_binding(installation)
+    view.require_path_binding(installation)?;
+    Ok(result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::installer_state::{LockedMaintenance, Phase};
+    use crate::installer_state::LockedMaintenance;
     use std::{fs, os::unix::fs::symlink};
 
     fn fixture() -> Selection {
@@ -1089,18 +1169,21 @@ mod tests {
                 Some(validation_digest.as_str())
             );
             read_selection(directory, digest)?;
-            Ok(product())
+            Ok((product(), ()))
         })
         .unwrap();
         assert!(check_installation_with(&installation, |_, _, _| {
-            Ok(Identity {
-                release_tag: "v1.1.293".into(),
-                ..product()
-            })
+            Ok((
+                Identity {
+                    release_tag: "v1.1.293".into(),
+                    ..product()
+                },
+                (),
+            ))
         })
         .is_err());
         drop(InstallerState::create(&old, product()).unwrap());
-        assert!(check_installation_with(&old, |_, _, _| panic!(
+        assert!(check_installation_with::<()>(&old, |_, _, _| panic!(
             "legacy journal has no platform release binding"
         ))
         .is_err());
@@ -1219,7 +1302,16 @@ mod tests {
             .state
             .with_inspection(|view| {
                 view.require_path_binding(&installation)?;
-                verify_retained_runtime(view, &installation, &digest)
+                verify_retained_runtime(view, &installation, &digest)?;
+                let selection = view.journal().platform_selection_sha256().unwrap();
+                assert!(candidate_observation(
+                    view,
+                    &installation.join(RETAINED),
+                    selection,
+                    &digest
+                )
+                .is_err());
+                Ok(())
             })
             .unwrap();
         published.state.advance(Phase::Provisioning).unwrap();
@@ -1234,6 +1326,21 @@ mod tests {
         assert_eq!(view.journal().runtime(), Some(&runtime));
         require_candidate_selection(&view, &installation).unwrap();
         verify_retained_runtime(&view, &installation, &digest).unwrap();
+        let selection = view.journal().platform_selection_sha256().unwrap();
+        let report =
+            candidate_observation(&view, &installation.join(RETAINED), selection, &digest).unwrap();
+        assert_eq!(report["phase"], "provisioning");
+        assert_eq!(
+            report["installation_id"],
+            view.journal().installation_id().to_string()
+        );
+        assert_eq!(report["engine_id"], runtime.engine_id);
+        assert_eq!(report["platform"]["operator_sha256"], digest.as_str());
+        assert_eq!(report["platform"]["inventory_sha256"], "c".repeat(64));
+        assert_eq!(report["product"], serde_json::to_value(product()).unwrap());
+        assert_eq!(report["retained_selection_sha256"], selection);
+        assert_eq!(report["installation_ready"], false);
+        assert_eq!(report["live_runtime_checked"], false);
         let installed_operator = installation.join("marty-deploy");
         fs::write(&installed_operator, b"changed executable").unwrap();
         assert!(verify_retained_runtime(&view, &installation, &digest).is_err());
