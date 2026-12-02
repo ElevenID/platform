@@ -130,6 +130,12 @@ def qualify(args: argparse.Namespace) -> str:
                            cwd=ROOT, env=env, check=True)
             subprocess.run([*cargo, "test", *build_options, "--lib", "installer_rootless_storage_canary::tests"],
                            cwd=ROOT, env=env, check=True)
+            subprocess.run(
+                [*cargo, "test", *build_options, "--lib",
+                 "installer_compose::feature_limits_tests::complete_feature_profile_fits_closed_layer_and_evidence_boundaries",
+                 "--", "--exact"],
+                cwd=ROOT, env=env, check=True,
+            )
     return receipt_digest
 
 
