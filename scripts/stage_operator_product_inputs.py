@@ -11,7 +11,7 @@ import zipfile
 from pathlib import Path
 
 from verify_installer_provenance import PRODUCER_REPOSITORIES, REPOSITORY
-from verify_stable_installer import ARTIFACT_LIMITS, INVENTORY, verify_release
+from verify_stable_installer import ARTIFACT_LIMITS, INVENTORY, verify_nightly_release, verify_release
 
 
 BUNDLE = "prepared-selfhost-bundle.zip"
@@ -66,8 +66,26 @@ def stage_inputs(directory: Path, output: Path, *, source_sha: str, tag: str, ru
     inventory = verify_release(directory, source_sha=source_sha, tag=tag, run_id=run_id,
                                run_attempt=run_attempt, gh=gh, cosign=cosign,
                                producer_repository=producer_repository)
+    return write_inputs(directory, output, inventory, require_bootstrap_contract=False)
+
+
+def stage_nightly_bootstrap_inputs(directory: Path, output: Path, *, source_sha: str, tag: str,
+                                   run_id: int, run_attempt: int, gh: Path, cosign: Path,
+                                   producer_repository: str = REPOSITORY) -> dict:
+    """Verify a nightly and require its signed standalone bootstrap contract."""
+    inventory = verify_nightly_release(directory, source_sha=source_sha, tag=tag, run_id=run_id,
+                                       run_attempt=run_attempt, gh=gh, cosign=cosign,
+                                       producer_repository=producer_repository)
+    return write_inputs(directory, output, inventory, require_bootstrap_contract=True)
+
+
+def write_inputs(directory: Path, output: Path, inventory: dict, *,
+                 require_bootstrap_contract: bool) -> dict:
     archive = next(entry for entry in inventory["artifacts"] if entry["name"] == BUNDLE)
-    inputs = read_bundle_inputs(directory / BUNDLE, archive, optional=(BOOTSTRAP_REQUIRED,))
+    if require_bootstrap_contract:
+        inputs = read_bundle_inputs(directory / BUNDLE, archive, paths=(*INPUT_PATHS, BOOTSTRAP_REQUIRED))
+    else:
+        inputs = read_bundle_inputs(directory / BUNDLE, archive, optional=(BOOTSTRAP_REQUIRED,))
     input_names = (*INPUT_PATHS, BOOTSTRAP_REQUIRED) if BOOTSTRAP_REQUIRED in inputs else INPUT_PATHS
     with (directory / INVENTORY).open("rb") as stream:
         inventory_digest = hashlib.file_digest(stream, "sha256").hexdigest()

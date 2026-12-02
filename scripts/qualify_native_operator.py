@@ -9,8 +9,9 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import zipfile
 
-from stage_operator_product_inputs import RECEIPT, stage_inputs
+from stage_operator_product_inputs import BOOTSTRAP_REQUIRED, RECEIPT, stage_inputs, stage_nightly_bootstrap_inputs
 from verify_installer_provenance import PRODUCER_REPOSITORIES, REPOSITORY
 from verify_platform_operator import (
     INVENTORY, OPERATOR, OPERATORS, expected_inventory, release_identity, require_static_operator,
@@ -25,6 +26,9 @@ ARM64_TARGET = "aarch64-unknown-linux-musl"
 
 def qualify(args: argparse.Namespace) -> str:
     release = args.release_dir is not None
+    nightly_bootstrap = args.check_nightly_bootstrap_contract
+    if nightly_bootstrap and (release or args.test_product_repo is not None):
+        raise ValueError("nightly bootstrap qualification requires a checkout-free, unreleased build")
     static_target = None
     if args.arm64_smoke:
         if release:
@@ -48,7 +52,8 @@ def qualify(args: argparse.Namespace) -> str:
             raise ValueError("operator release checkout must be clean")
     with tempfile.TemporaryDirectory(prefix="platform-operator-") as scratch:
         inputs = Path(scratch) / "inputs"
-        stage_inputs(
+        stage = stage_nightly_bootstrap_inputs if nightly_bootstrap else stage_inputs
+        stage(
             args.directory, inputs, source_sha=args.source_sha, tag=args.tag,
             run_id=args.run_id, run_attempt=args.run_attempt, gh=args.gh,
             cosign=args.cosign, producer_repository=args.producer_repository,
@@ -87,6 +92,8 @@ def qualify(args: argparse.Namespace) -> str:
             output = subprocess.check_output([str(executable), *arguments, "--help"], cwd=scratch)
             if output.decode("utf-8") != expected[command]:
                 raise ValueError(f"native operator help differs for {command}")
+        if nightly_bootstrap:
+            verify_embedded_bootstrap_contract(executable, inputs / BOOTSTRAP_REQUIRED, Path(scratch))
         if release:
             identity = subprocess.check_output([str(executable), "--build-identity"], cwd=scratch, text=True)
             if identity != f"{revision}:{args.platform_tag}\n":
@@ -132,11 +139,23 @@ def qualify(args: argparse.Namespace) -> str:
     return receipt_digest
 
 
+def verify_embedded_bootstrap_contract(executable: Path, requirement: Path, scratch: Path) -> None:
+    identity = subprocess.check_output([str(executable), "--build-identity"], cwd=scratch)
+    if identity != b"unknown:unreleased\n":
+        raise ValueError("nightly bootstrap operator must have an unreleased build identity")
+    expected = json.loads(requirement.read_bytes())
+    output = subprocess.check_output([str(executable), "kubernetes-bootstrap-contract"], cwd=scratch)
+    if json.loads(output) != expected:
+        raise ValueError("native operator bootstrap contract differs from the signed nightly")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("directory", "target-dir", "gh", "cosign"):
         parser.add_argument(f"--{flag}", type=Path, required=True)
     parser.add_argument("--test-product-repo", type=Path, help="compile and run tests with a pinned product fixture checkout")
+    parser.add_argument("--check-nightly-bootstrap-contract", action="store_true",
+                        help="verify a signed nightly's compiled bootstrap contract in an unreleased build")
     parser.add_argument("--arm64-smoke", action="store_true", help="qualify an unreleased static native arm64 binary")
     parser.add_argument("--release-dir", type=Path, help="prepare a new directory of unsigned release subjects")
     parser.add_argument("--arm64-release-member", action="store_true",
@@ -159,7 +178,7 @@ def main() -> None:
         parser.error("an arm64 release member requires release preparation")
     try:
         receipt = qualify(args)
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
         parser.exit(1, f"Native operator qualification failed: {error}\n")
     print(f"Native operator CLI qualified with product input receipt sha256:{receipt}")
 
