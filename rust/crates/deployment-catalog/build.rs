@@ -86,12 +86,14 @@ fn stage_product_inputs() {
             );
             let receipt: Receipt =
                 serde_json::from_slice(&receipt).expect("invalid operator input receipt");
-            let expected_paths = product_paths(&receipt.schema).expect("unknown operator input receipt schema");
             let names = receipt
                 .inputs
                 .iter()
                 .map(|entry| entry.path.as_str())
                 .collect::<BTreeSet<_>>();
+            let expected_paths =
+                product_paths(&receipt.schema, names.contains(KUBERNETES_BOOTSTRAP_REQUIRED))
+                    .expect("unsupported operator product input receipt schema");
             assert_eq!(
                 receipt.inputs.len(),
                 expected_paths.len(),

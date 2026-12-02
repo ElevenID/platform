@@ -451,19 +451,11 @@ mod tests {
         for (name, bytes) in [
             (
                 ".env.selfhost.production.example",
-                include_bytes!(concat!(
-                    env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
-                    "/.env.selfhost.production.example"
-                ))
-                .as_slice(),
+                crate::product_test_fixture::bytes(".env.selfhost.production.example"),
             ),
             (
                 "docker-compose.yml",
-                include_bytes!(concat!(
-                    env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
-                    "/docker-compose.selfhost.prod.yml"
-                ))
-                .as_slice(),
+                crate::product_test_fixture::bytes("docker-compose.selfhost.prod.yml"),
             ),
         ] {
             std::fs::write(bundle.path().join(name), bytes).unwrap();
@@ -564,16 +556,11 @@ mod tests {
     }
     #[test]
     fn shipped_wiring_accepts_actual_files_and_refuses_swaps_and_weak_references() {
-        let example = include_str!(concat!(
-            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
-            "/.env.selfhost.production.example"
-        ));
+        let example = crate::product_test_fixture::text(".env.selfhost.production.example");
         // Source of the rendered bundle's docker-compose.yml; its explicit
         // substitutions survive the packager's no-interpolate rendering.
-        let compose = include_str!(concat!(
-            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
-            "/docker-compose.selfhost.prod.yml"
-        ));
+        let compose = crate::product_test_fixture::text("docker-compose.selfhost.prod.yml");
+        let (example, compose) = (example.as_str(), compose.as_str());
         let fragment = render_text(example, compose).unwrap();
         assert_eq!(fragment.lines().count(), 32);
         assert!(fragment.contains("GATEWAY_TLS_KMS_KEY_NAME=workload-tls-gateway-auth-client\n"));

@@ -10,9 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[path = "../operator_product_inputs.rs"]
 mod operator_product_inputs;
 #[cfg(any(target_os = "linux", test))]
-use operator_product_inputs::product_paths;
-#[cfg(test)]
-use operator_product_inputs::PRODUCT_INPUT_PATHS;
+use operator_product_inputs::{product_paths, KUBERNETES_BOOTSTRAP_REQUIRED};
 
 pub type Result<T> = std::result::Result<T, String>;
 pub const REPOSITORY: &str = "ElevenID/marty-ui";
@@ -667,26 +665,38 @@ fn candidate(source: &str, tag: &str, run: u64, attempt: u64) -> Result<()> {
     release_tier(tag)?;
     Ok(())
 }
+const INSTALLER_INVENTORY_SCHEMA: &str = "elevenid.installer-inventory/v1";
+const OPERATOR_PRODUCT_INVENTORY_SCHEMA: &str = "elevenid.operator-product-inventory/v1";
+const OPERATOR_PRODUCT_RECEIPT_V2: &str = "elevenid.operator-product-inputs/v2";
+
 pub fn parse_inventory(bytes: &[u8]) -> Result<Inventory> {
     parse_inventory_for(bytes, REPOSITORY)
 }
 
 #[cfg(target_os = "linux")]
 pub(crate) fn parse_platform_product_inventory(bytes: &[u8]) -> Result<Inventory> {
-    let record = decode(bytes, MAX_RECORD)?;
-    match record["repository"].as_str() {
-        Some(REPOSITORY) => parse_inventory_for(bytes, REPOSITORY),
-        Some(APPLICATION_REPOSITORY) => parse_inventory_for(bytes, APPLICATION_REPOSITORY),
-        _ => Err("unsupported platform product repository".into()),
-    }
+    let inventory: Inventory = typed(decode(bytes, MAX_RECORD)?)?;
+    let repository = match inventory.repository.as_str() {
+        REPOSITORY => REPOSITORY,
+        APPLICATION_REPOSITORY => APPLICATION_REPOSITORY,
+        _ => return Err("unsupported platform product repository".into()),
+    };
+    let product_only = inventory.schema == OPERATOR_PRODUCT_INVENTORY_SCHEMA;
+    validate_inventory(inventory, repository, product_only)
 }
 
 pub(crate) fn parse_inventory_for(bytes: &[u8], repository: &str) -> Result<Inventory> {
-    let inv: Inventory = typed(decode(bytes, MAX_RECORD)?)?;
+    validate_inventory(typed(decode(bytes, MAX_RECORD)?)?, repository, false)
+}
+
+fn validate_inventory(inv: Inventory, repository: &str, product_only: bool) -> Result<Inventory> {
+    let (schema, subjects) = if product_only {
+        (OPERATOR_PRODUCT_INVENTORY_SCHEMA, 2)
+    } else {
+        (INSTALLER_INVENTORY_SCHEMA, 4)
+    };
     require(
-        inv.schema == "elevenid.installer-inventory/v1"
-            && inv.repository == repository
-            && inv.platform == "linux/amd64",
+        inv.schema == schema && inv.repository == repository && inv.platform == "linux/amd64",
         "inventory identity differs",
     )?;
     candidate(
@@ -695,10 +705,27 @@ pub(crate) fn parse_inventory_for(bytes: &[u8], repository: &str) -> Result<Inve
         inv.build_run_id,
         inv.build_run_attempt,
     )?;
-    require(inv.artifacts.len() == 4, "installer artifact count differs")?;
+    if product_only {
+        require(
+            release_tier(&inv.release_tag)? == "stable",
+            "stable operator product required",
+        )?;
+    }
+    require(
+        inv.artifacts.len() == subjects,
+        "installer artifact count differs",
+    )?;
     let mut seen = BTreeSet::new();
     for entry in &inv.artifacts {
-        let limit = artifact_limit(&entry.name).ok_or("unexpected installer artifact")?;
+        let limit = artifact_limit(&entry.name)
+            .filter(|_| {
+                !product_only
+                    || matches!(
+                        entry.name.as_str(),
+                        "prepared-selfhost-bundle.zip" | "prepared-selfhost-images.json"
+                    )
+            })
+            .ok_or("unexpected installer artifact")?;
         require(
             seen.insert(&entry.name)
                 && sha(&entry.sha256, 64)
@@ -754,17 +781,21 @@ pub(crate) fn bind_operator_product(
     inventory_bytes: &[u8],
 ) -> Result<Inventory> {
     let receipt: OperatorProductReceipt = typed(decode(receipt_bytes, MAX_RECORD)?)?;
-    let paths = product_paths(&receipt.schema).ok_or("unknown operator product receipt schema")?;
+    let bootstrap = receipt.inputs.iter().any(|input| input.path == KUBERNETES_BOOTSTRAP_REQUIRED);
+    let paths = product_paths(&receipt.schema, bootstrap).ok_or("unknown operator product receipt schema")?;
     require(
         matches!(
-                receipt.producer_repository.as_str(),
-                REPOSITORY | APPLICATION_REPOSITORY
-            )
-            && sha256(receipt_bytes) == expected_receipt_digest
+            receipt.producer_repository.as_str(),
+            REPOSITORY | APPLICATION_REPOSITORY
+        ) && sha256(receipt_bytes) == expected_receipt_digest
             && sha256(inventory_bytes) == receipt.inventory_sha256,
         "operator product receipt or inventory digest differs",
     )?;
-    let inventory = parse_inventory_for(inventory_bytes, &receipt.producer_repository)?;
+    let inventory = validate_inventory(
+        typed(decode(inventory_bytes, MAX_RECORD)?)?,
+        &receipt.producer_repository,
+        receipt.schema == OPERATOR_PRODUCT_RECEIPT_V2,
+    )?;
     require(
         release_tier(&inventory.release_tag)? == "stable"
             && receipt.source_sha == inventory.source_sha
@@ -1079,6 +1110,46 @@ mod tests {
             assert_eq!(
                 parse_inventory(&inventory_bytes).is_ok(),
                 repository == REPOSITORY
+            );
+        }
+    }
+
+    #[test]
+    fn independent_product_receipt_accepts_only_the_independent_stable_inventory() {
+        let mut inventory = inventory();
+        inventory["release_tag"] = json!("v1.2.3");
+        let legacy = bytes(&inventory);
+        inventory["schema"] = json!(OPERATOR_PRODUCT_INVENTORY_SCHEMA);
+        inventory["artifacts"].as_array_mut().unwrap().drain(..2);
+
+        for repository in [REPOSITORY, APPLICATION_REPOSITORY] {
+            inventory["repository"] = json!(repository);
+            let independent = bytes(&inventory);
+            let mut receipt = operator_receipt(&inventory, &independent);
+            let legacy_receipt = bytes(&receipt);
+            assert!(
+                bind_operator_product(&legacy_receipt, &sha256(&legacy_receipt), &independent)
+                    .is_err()
+            );
+            receipt["schema"] = json!(OPERATOR_PRODUCT_RECEIPT_V2);
+            let selected = bytes(&receipt);
+            let verified =
+                bind_operator_product(&selected, &sha256(&selected), &independent).unwrap();
+            assert_eq!(verified.repository, repository);
+            assert_eq!(verified.artifacts.len(), 2);
+            assert!(parse_inventory_for(&independent, repository).is_err());
+
+            receipt["inventory_sha256"] = json!(sha256(&legacy));
+            let incorrect = bytes(&receipt);
+            assert!(bind_operator_product(&incorrect, &sha256(&incorrect), &legacy).is_err());
+
+            let mut wrong_subject = inventory.clone();
+            wrong_subject["artifacts"][1]["name"] = json!("marty-deploy-linux-amd64");
+            let wrong_subject = bytes(&wrong_subject);
+            receipt["inventory_sha256"] = json!(sha256(&wrong_subject));
+            let incorrect = bytes(&receipt);
+            assert!(
+                bind_operator_product(&incorrect, &sha256(&incorrect), &wrong_subject).is_err()
             );
         }
     }
