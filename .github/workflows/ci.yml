@@ -166,7 +166,16 @@ jobs:
         run: |
           set -euo pipefail
           rustup toolchain install 1.95.0 --profile minimal --target aarch64-unknown-linux-musl
-          sudo apt-get update -qq
+          for retry_delay in 0 20 60 90; do
+            sleep "$retry_delay"
+            if sudo apt-get update -qq; then
+              break
+            fi
+            if [[ "$retry_delay" == 90 ]]; then
+              echo "Ubuntu arm64 package indexes did not converge" >&2
+              exit 1
+            fi
+          done
           sudo apt-get install -y --no-install-recommends musl-tools cmake binutils
       - name: Build the static arm64 operator and verify the authenticated product with Rust
         env:
