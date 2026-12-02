@@ -12,6 +12,7 @@ SOURCE = "c31f35aa3cef6c3665d3bc22576520fa8aeca6d3"
 REPOSITORIES = ("ElevenID/marty-ui", "ElevenID/application")
 MANIFEST = "deploy-config/bundles/selfhost.json"
 PACKAGER_TEST_INPUTS = (
+    "deploy-config/compose/selfhost-cloudflare/compose.cloudflare.yml",
     "deploy-config/catalog/secrets.json",
     "deploy-config/stacks/selfhost-production.json",
     "release/stack-lock.json",
