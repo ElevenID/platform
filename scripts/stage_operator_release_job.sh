@@ -31,7 +31,16 @@ version='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 [[ "$PRODUCT_RUN" =~ ^[1-9][0-9]*$ && "$PRODUCT_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
 
 rustup toolchain install 1.95.0 --profile minimal --target "$target"
-sudo apt-get update -qq
+for retry_delay in 0 20 60 90; do
+  sleep "$retry_delay"
+  if sudo apt-get update -qq; then
+    break
+  fi
+  if [[ "$retry_delay" == 90 ]]; then
+    echo "Ubuntu package indexes did not converge" >&2
+    exit 1
+  fi
+done
 sudo apt-get install -y --no-install-recommends musl-tools cmake binutils
 mkdir "$ROOT" "$ROOT/assets"
 curl --fail --silent --show-error --location --retry 2 --proto '=https' --proto-redir '=https' \
