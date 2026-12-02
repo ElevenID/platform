@@ -393,7 +393,7 @@ mod tests {
     }
     fn fixture(path: &Path) {
         let cert = include_bytes!(concat!(
-            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+            env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/selfhost_ca_issuer_public.pem"
         ));
         for (index, name) in inventory().into_iter().enumerate() {

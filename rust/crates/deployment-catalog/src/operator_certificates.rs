@@ -387,7 +387,7 @@ mod tests {
     #[test]
     fn lifetime_preserves_exact_overlap_and_fractional_clock_boundaries() {
         let mut cert = Certificate::from_pem(include_bytes!(concat!(
-            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+            env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/selfhost_ca_issuer_public.pem"
         )))
         .unwrap();

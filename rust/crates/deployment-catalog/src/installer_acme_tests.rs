@@ -53,7 +53,7 @@ const TERMS: &str = "https://letsencrypt.org/documents/LE-SA-v1.6-August-18-2025
 const DNS: &str = "login.example.com";
 const IP: &str = "203.0.113.7";
 const ROOT_TEMPLATE: &[u8] = include_bytes!(concat!(
-    env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+    env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/selfhost_ca_issuer_public.pem"
 ));
 const ECDSA_SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.2");
