@@ -79,7 +79,7 @@ fn existing_snapshot_format_is_streamed_and_checked_without_extraction() {
 #[test]
 fn public_certificate_conversion_rejects_private_or_malformed_material() {
     let cert = include_bytes!(concat!(
-        env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+        env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/selfhost_ca_issuer_public.pem"
     ));
     let der = public_spki(cert, true).unwrap();
