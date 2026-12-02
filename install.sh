@@ -405,7 +405,16 @@ main() (
         product_run=$(run_field "$product_inputs" build_run_id)
         product_attempt=$(run_field "$product_inputs" build_run_attempt)
         product_inventory_sha=$("$jq" -er '.inventory_sha256 | select(test("^[0-9a-f]{64}$"))' "$product_inputs")
-        product_base="https://github.com/$product_repo/releases/download"
+        # The retained GitHub identity selects transport. The signed receipt
+        # still selects the historical or current application signer.
+        fetch https://api.github.com/repositories/1140864197 "$stage/application-repository.json" 65536
+        product_route=$("$jq" -er --arg producer "$product_repo" '
+            select(type == "object" and .id == 1140864197 and .node_id == "R_kgDORAA0xQ")
+            | .full_name
+            | select(. == "ElevenID/marty-ui" or . == "ElevenID/application")
+            | select(. == $producer or $producer == "ElevenID/marty-ui")
+        ' "$stage/application-repository.json") || fail 'Retained application release route differs'
+        product_base="https://github.com/$product_route/releases/download"
         product_admission="$stage/$product_admission_name.json"
         product_inventory="$stage/$product_inventory_name.json"
         signed_download "$product_base/$product_admission_name-$product_tag/$product_admission_name.json" "$product_admission" 65536

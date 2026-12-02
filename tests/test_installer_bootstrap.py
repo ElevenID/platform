@@ -610,7 +610,12 @@ def test_actual_bootstrap_certificate_policy_rejects_mismatch(field, value, repo
     ("application", 1, "wrong-platform-digest", "Application admission does not match"),
     ("application", 1, "missing-platform-digest", "Application admission does not match"),
     ("marty-ui", 2, None, None),
+    ("marty-ui", 2, "renamed-route", None),
     ("application", 2, None, None),
+    ("application", 2, "historical-route", "Retained application release route differs"),
+    ("application", 2, "wrong-route-id", "Retained application release route differs"),
+    ("application", 2, "wrong-route-node", "Retained application release route differs"),
+    ("application", 2, "foreign-route", "Retained application release route differs"),
     ("application", 2, "marty-deploy-linux-arm64", "Platform arm64 operator differs"),
     ("application", 2, "mixed-schema", "Invalid selected platform operator inventory"),
     ("application", 2, "wrong-platform-digest", "Application admission does not match"),
@@ -625,7 +630,9 @@ def test_platform_release_executes_only_the_bound_operator(tmp_path, repo, versi
     stage = tmp_path / "stage"
     stage.mkdir()
     origin = "https://github.com/ElevenID"
-    product_base = f"{repo}/releases/download"
+    route = {"renamed-route": "ElevenID/application", "historical-route": "ElevenID/marty-ui",
+             "foreign-route": "Other/application"}.get(change, f"ElevenID/{repo}")
+    product_base = f"{route.split('/')[-1]}/releases/download"
     platform_base = "platform/releases/download"
     product_tag = "v1.2.3"
     platform_tag = "v2.0.0"
@@ -636,6 +643,11 @@ def test_platform_release_executes_only_the_bound_operator(tmp_path, repo, versi
         path.write_bytes(data if isinstance(data, bytes) else json.dumps(data).encode())
         return path, hashlib.sha256(path.read_bytes()).hexdigest()
 
+    route_metadata, _ = asset("api", "application-repository.json", {
+        "id": 1140864198 if change == "wrong-route-id" else 1140864197,
+        "node_id": "incorrect" if change == "wrong-route-node" else "R_kgDORAA0xQ",
+        "full_name": route,
+    })
     product_source, platform_source = "a" * 40, "b" * 40
     product_signer = f"ElevenID/{repo}"
     inventory_name = "operator-product-inventory.json" if independent else "installer-inventory.json"
@@ -707,7 +719,8 @@ def test_platform_release_executes_only_the_bound_operator(tmp_path, repo, versi
     if change in ("wrong-platform-digest", "missing-platform-digest", *report_faults) and not independent:
         refusal = None
     if change and change not in ("unknown-receipt-schema", "wrong-admission-schema", "mixed-schema",
-                                 "wrong-platform-digest", "missing-platform-digest", *report_faults):
+                                 "wrong-platform-digest", "missing-platform-digest", *report_faults,
+                                 "renamed-route", "historical-route", "wrong-route-id", "wrong-route-node", "foreign-route"):
         change = {"installer-inventory.json": inventory_name, "installer-admission.json": admission_name}.get(change, change)
         changed = {path.name: path for path in [*paths, product_admission, inventory]}[change]
         changed.write_bytes(changed.read_bytes() + b"\n")
@@ -725,7 +738,15 @@ platform_version={platform_tag}
 operator_asset={operator}
 fail() {{ echo "$*" >&2; exit 1; }}
 digest() {{ sha256sum "$1" | cut -d ' ' -f 1; }}
-fetch() {{ relative=${{1#{origin}/}}; cp {shlex.quote(str(fixtures))}/"$relative" "$2"; }}
+fetch() {{
+    if [ "$1" = https://api.github.com/repositories/1140864197 ]; then
+        [ "$3" = 65536 ] || exit 92
+        cp {shlex.quote(str(route_metadata))} "$2"
+    else
+        relative=${{1#{origin}/}}
+        cp {shlex.quote(str(fixtures))}/"$relative" "$2"
+    fi
+}}
 signed_download() {{ fetch "$@"; }}
 verify() {{ printf '%s %s %s %s %s\\n' "${{1##*/}}" "$2" "$3" "$4" "$5:$6"; }}
 """
