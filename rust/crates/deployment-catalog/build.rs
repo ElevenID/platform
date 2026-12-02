@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 mod operator_product_inputs;
-use operator_product_inputs::PRODUCT_INPUT_PATHS;
+use operator_product_inputs::{product_paths, KUBERNETES_BOOTSTRAP_REQUIRED};
 
 const INPUT_DIR: &str = "MARTY_OPERATOR_PRODUCT_INPUTS_DIR";
 const RECEIPT_DIGEST: &str = "MARTY_OPERATOR_PRODUCT_INPUTS_SHA256";
@@ -72,6 +72,7 @@ fn stage_product_inputs() {
     println!("cargo:rerun-if-env-changed={RECEIPT_DIGEST}");
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"))
         .join("operator-product-inputs");
+    store_input(&output, KUBERNETES_BOOTSTRAP_REQUIRED, b"");
     match (env::var_os(INPUT_DIR), env::var_os(RECEIPT_DIGEST)) {
         (Some(directory), Some(expected)) => {
             let root = PathBuf::from(directory)
@@ -85,7 +86,7 @@ fn stage_product_inputs() {
             );
             let receipt: Receipt =
                 serde_json::from_slice(&receipt).expect("invalid operator input receipt");
-            assert_eq!(receipt.schema, "elevenid.operator-product-inputs/v1");
+            let expected_paths = product_paths(&receipt.schema).expect("unknown operator input receipt schema");
             let names = receipt
                 .inputs
                 .iter()
@@ -93,12 +94,12 @@ fn stage_product_inputs() {
                 .collect::<BTreeSet<_>>();
             assert_eq!(
                 receipt.inputs.len(),
-                PRODUCT_INPUT_PATHS.len(),
+                expected_paths.len(),
                 "operator input count differs"
             );
             assert_eq!(
                 names,
-                PRODUCT_INPUT_PATHS.iter().copied().collect(),
+                expected_paths,
                 "operator input paths differ"
             );
             for entry in receipt.inputs {

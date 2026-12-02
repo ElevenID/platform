@@ -18,6 +18,7 @@ BUNDLE = "prepared-selfhost-bundle.zip"
 BUNDLE_PREFIX = "selfhost-prepared/"
 RECEIPT = "operator-product-inputs.json"
 MAX_INPUT_BYTES = 1024 * 1024
+BOOTSTRAP_REQUIRED = "deploy-config/catalog/kubernetes-bootstrap-required.json"
 INPUT_PATHS = (
     ".env.selfhost.production.example",
     "deploy-config/catalog/kubernetes-application-tokens.json",
@@ -29,8 +30,9 @@ INPUT_PATHS = (
 )
 
 
-def read_bundle_inputs(bundle_path: Path, expected: dict) -> dict[str, bytes]:
-    prefix_paths = {BUNDLE_PREFIX + path: path for path in INPUT_PATHS}
+def read_bundle_inputs(bundle_path: Path, expected: dict, *, paths=INPUT_PATHS,
+                       description: str = "operator", optional=()) -> dict[str, bytes]:
+    prefix_paths = {BUNDLE_PREFIX + path: path for path in (*paths, *optional)}
     with bundle_path.open("rb") as stream:
         if (stream.seek(0, 2) != expected["size"] or expected["size"] > ARTIFACT_LIMITS[BUNDLE]):
             raise ValueError("authenticated operator bundle size differs")
@@ -47,10 +49,10 @@ def read_bundle_inputs(bundle_path: Path, expected: dict) -> dict[str, bytes]:
                 if (relative in inputs or member.create_system != 3
                         or not stat.S_ISREG(member.external_attr >> 16)
                         or not 0 < member.file_size <= MAX_INPUT_BYTES):
-                    raise ValueError(f"invalid operator input member: {relative}")
+                    raise ValueError(f"invalid {description} input member: {relative}")
                 inputs[relative] = bundle.read(member)
-    if inputs.keys() != set(INPUT_PATHS):
-        raise ValueError("authenticated bundle lacks the required operator inputs")
+    if not set(paths).issubset(inputs):
+        raise ValueError(f"authenticated bundle lacks the required {description} inputs")
     return inputs
 
 
@@ -65,11 +67,13 @@ def stage_inputs(directory: Path, output: Path, *, source_sha: str, tag: str, ru
                                run_attempt=run_attempt, gh=gh, cosign=cosign,
                                producer_repository=producer_repository)
     archive = next(entry for entry in inventory["artifacts"] if entry["name"] == BUNDLE)
-    inputs = read_bundle_inputs(directory / BUNDLE, archive)
+    inputs = read_bundle_inputs(directory / BUNDLE, archive, optional=(BOOTSTRAP_REQUIRED,))
+    input_names = (*INPUT_PATHS, BOOTSTRAP_REQUIRED) if BOOTSTRAP_REQUIRED in inputs else INPUT_PATHS
     with (directory / INVENTORY).open("rb") as stream:
         inventory_digest = hashlib.file_digest(stream, "sha256").hexdigest()
     receipt = {
-        "schema": "elevenid.operator-product-inputs/v1",
+        "schema": ("elevenid.operator-product-inputs/v2" if BOOTSTRAP_REQUIRED in inputs
+                   else "elevenid.operator-product-inputs/v1"),
         "producer_repository": inventory["repository"],
         "source_sha": inventory["source_sha"],
         "release_tag": inventory["release_tag"],
@@ -79,7 +83,7 @@ def stage_inputs(directory: Path, output: Path, *, source_sha: str, tag: str, ru
         "bundle_sha256": archive["sha256"],
         "inputs": [
             {"path": name, "sha256": hashlib.sha256(inputs[name]).hexdigest(), "size": len(inputs[name])}
-            for name in INPUT_PATHS
+            for name in input_names
         ],
     }
     if output.name in {"", ".."}:

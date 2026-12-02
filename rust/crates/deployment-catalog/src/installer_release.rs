@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[path = "../operator_product_inputs.rs"]
 mod operator_product_inputs;
 #[cfg(any(target_os = "linux", test))]
+use operator_product_inputs::product_paths;
+#[cfg(test)]
 use operator_product_inputs::PRODUCT_INPUT_PATHS;
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -752,9 +754,9 @@ pub(crate) fn bind_operator_product(
     inventory_bytes: &[u8],
 ) -> Result<Inventory> {
     let receipt: OperatorProductReceipt = typed(decode(receipt_bytes, MAX_RECORD)?)?;
+    let paths = product_paths(&receipt.schema).ok_or("unknown operator product receipt schema")?;
     require(
-        receipt.schema == "elevenid.operator-product-inputs/v1"
-            && matches!(
+        matches!(
                 receipt.producer_repository.as_str(),
                 REPOSITORY | APPLICATION_REPOSITORY
             )
@@ -774,9 +776,9 @@ pub(crate) fn bind_operator_product(
     )?;
     let mut seen = BTreeSet::new();
     require(
-        receipt.inputs.len() == PRODUCT_INPUT_PATHS.len()
+        receipt.inputs.len() == paths.len()
             && receipt.inputs.iter().all(|input| {
-                PRODUCT_INPUT_PATHS.contains(&input.path.as_str())
+                paths.contains(input.path.as_str())
                     && seen.insert(input.path.as_str())
                     && sha(&input.sha256, 64)
                     && (1..=1024 * 1024).contains(&input.size)

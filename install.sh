@@ -373,7 +373,7 @@ main() (
         fetch "$platform_base/$platform_version/operator-product-inputs.json" "$product_inputs" 65536
         [ "$(digest "$product_inputs")" = "$inputs_sha" ] || fail 'Application input receipt differs from signed platform selection'
         product_repo=$("$jq" -er '
-            select(.schema == "elevenid.operator-product-inputs/v1") | .producer_repository
+            select(.schema == "elevenid.operator-product-inputs/v1" or .schema == "elevenid.operator-product-inputs/v2") | .producer_repository
             | select(. == "ElevenID/marty-ui" or . == "ElevenID/application")
         ' "$product_inputs")
         product_tag=$("$jq" -er '.release_tag | select(length <= 160 and test("\\Av(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\z"))' "$product_inputs")
