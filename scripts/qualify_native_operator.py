@@ -251,7 +251,8 @@ def qualify(args: argparse.Namespace) -> str:
                 cwd=ROOT, env=env, check=True,
             )
             subprocess.run(
-                ["bash", str(ROOT / "scripts/ci/qualify-installer-compose-model.sh"), str(target)],
+                ["bash", str(ROOT / "scripts/ci/qualify-installer-compose-model.sh"), str(target),
+                 str(args.test_packager_source_dir.resolve(strict=True))],
                 cwd=ROOT, env={**env, "RUNNER_TEMP": scratch}, check=True,
             )
     return receipt_digest
@@ -280,9 +281,13 @@ def main() -> None:
                         help="use the independent stable product inventory for this release build")
     parser.add_argument("--test-feature-release-dir", type=Path,
                         help="use the pinned signed nightly for amd64 feature-profile fixtures")
+    parser.add_argument("--test-packager-source-dir", type=Path,
+                        help="use the pinned source subset for the amd64 Compose packager tests")
     args = parser.parse_args()
     if args.amd64_tests != (args.test_feature_release_dir is not None):
         parser.error("the amd64 fixture suite requires its pinned signed nightly")
+    if args.amd64_tests != (args.test_packager_source_dir is not None):
+        parser.error("the amd64 fixture suite requires its pinned packager source subset")
     if args.amd64_tests and args.release_dir is not None:
         parser.error("release preparation and amd64 tests require separate invocations")
     release = (args.release_dir, args.platform_source_sha, args.platform_tag,
