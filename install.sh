@@ -17,7 +17,7 @@ main() (
             'Compatibility checking cannot be combined with --check-host, --yes, or installation input paths; it does not check resources, payloads, images, or application readiness.' \
             '--candidate-test requires an exact published nightly tag and grants no Ready status; --channel and --version require signed installer admission.' \
             '--platform-release TAG selects an exact stable platform operator and its signed application pairing for managed rootless installation.' \
-            '--candidate-repository selects the original or renamed application repository for this exact nightly; the historical repository is the default.' \
+            '--candidate-repository requires the exact nightly inventory to use the specified application signer. By default, either approved signer for the retained repository is accepted.' \
             'Managed OpenBao is the default; --foundation-file is optional. Host setup is separate: the installer does not use sudo or install OS packages.' \
             '--external-oidc-file selects external login with managed OpenBao using a private JSON file at an absolute path; it cannot be combined with --foundation-file or host/compatibility checks. See docs/installer-external-oidc.md.' \
             '--external-postgres-file selects a preprovisioned TLS PostgreSQL endpoint and private password file; it requires --external-oidc-file. See docs/installer-external-postgres.md.' \
