@@ -79,6 +79,67 @@ impl StagedRenewal {
         require_fresh_at(installation, &self.material, at)
     }
 
+    /// Reconstruct the completed helper footprint from its original plan.
+    /// This session describes retained resources and grants no activation.
+    pub(crate) fn completed_producer_session(&self, installation: &Path) -> Result<SavedSession> {
+        let plan: ProducerPlan = decode_record(&read_record(
+            installation,
+            &name(self.sequence(), "producer-plan"),
+        )?)?;
+        require(
+            plan.sequence == self.sequence()
+                && plan.inputs.installation == installation
+                && self.producer.operation == format!("feature-{:06}-wait", self.sequence())
+                && self.producer.configuration_sha256 == plan.configuration_sha256
+                && self.producer.project == plan.inputs.project
+                && self.producer.engine_id == self.parent.receipt.engine_id,
+        )?;
+        let permit = RenewalPermit { plan };
+        permit.require_session(&permit.plan.inputs, &permit.plan.model)?;
+        let plan = permit.plan;
+        let mut inputs = plan.inputs;
+        require(
+            inputs
+                .files
+                .iter()
+                .chain(std::iter::once(&inputs.environment))
+                .chain(&inputs.bound_inputs)
+                .all(|file| self.producer.input_files.get(&file.path) == Some(&file.sha256)),
+        )?;
+        crate::installer_compose::verify_input_files(installation, &self.producer.input_files)?;
+        inputs.prior = Some(self.producer.clone());
+        Ok(SavedSession {
+            schema: "elevenid.installer-compose-session/v1".into(),
+            installation_id: self.parent.installation_id.clone(),
+            inputs,
+            model: plan.model,
+            configuration_sha256: plan.configuration_sha256,
+            receipt: self.producer.clone(),
+        })
+    }
+
+    /// The recorded lifetime is separate from live readiness. Only the
+    /// authenticated producer receipt can establish that the window elapsed.
+    pub(crate) fn lifetime_elapsed_at(&self, installation: &Path, at: u64) -> Result<bool> {
+        require_parent(installation, self.material.sequence, &self.parent)?;
+        let expected = self
+            .material
+            .renewal_receipt_sha256
+            .as_ref()
+            .ok_or(REFUSED)?;
+        let raw = read_record(
+            installation,
+            &name(self.material.sequence, "identity-result"),
+        )?;
+        require(digest(&raw) == *expected)?;
+        let receipt: identity::RenewalReceipt = decode_record(&raw)?;
+        identity::verify_renewal_receipt_at(installation, &receipt)?;
+        let qualified_at = decode_record::<Value>(&raw)?["qualified_at_unix_seconds"]
+            .as_u64()
+            .ok_or(REFUSED)?;
+        lifetime_elapsed_at(qualified_at, at)
+    }
+
     pub(crate) fn project_baseline_inputs(
         &self,
         state: &mut LockedMaintenance,
@@ -513,10 +574,23 @@ fn pending_sequence(installation: &Path) -> Result<Option<u32>> {
     if let Some((material, _)) = all.last() {
         if optional_record(installation, &name(material.sequence, "completed"))?.is_none() {
             require(material.renewal_receipt_sha256.is_some())?;
-            return Ok(Some(material.sequence));
+            if !is_retired(installation, material.sequence)? {
+                return Ok(Some(material.sequence));
+            }
         }
     }
     Ok(None)
+}
+
+pub(super) fn is_retired(installation: &Path, sequence: u32) -> Result<bool> {
+    use crate::installer_generation_maintenance::{attempt::Attempt, expired_feature_retired};
+    let (retained, _) = preparation(installation, sequence)?;
+    expired_feature_retired(
+        installation,
+        Attempt::new(retained.baseline_sequence, retained.baseline_attempt),
+        sequence,
+        &retained.baseline_binding_sha256,
+    )
 }
 
 pub(crate) fn has_pending_baseline_renewal(
@@ -554,6 +628,12 @@ pub(crate) fn stage_renewal_for_baseline(
                 && encoded(&retained.parent_session)? == encoded(context.logical_parent())?
                 && encoded(&retained.runtime_parent_session)? == encoded(context.runtime_parent())?,
         )?;
+        // A completed producer can outlive its admission window before the
+        // baseline owner writes the joint record. Read its immutable output
+        // without replaying the helper or authorizing its activation.
+        if optional_record(installation, &name(sequence, "binding"))?.is_some() {
+            return load_staged_baseline(installation, sequence).map(Some);
+        }
         return continue_renewal(state, installation, docker, sequence).map(Some);
     }
     let parent = context.logical_parent().clone();
@@ -985,16 +1065,42 @@ fn prior_caller_values(
         "feature_delegated_use_workload_bindings",
         marty_selfhost_identity::features::NATIVE_CALLER.certificate,
     ];
-    if material.sequence == 1 {
+    // Storage lineage includes retired producers. Credential rotation must
+    // instead use the actual selected material in the authenticated parent.
+    let (preparation, _) = preparation(installation, material.sequence)?;
+    let mut bindings = preparation
+        .parent_session
+        .inputs
+        .bound_inputs
+        .iter()
+        .filter(|file| {
+            file.path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    name.starts_with("generation-feature-") && name.ends_with("-binding.json")
+                })
+        });
+    let Some(binding) = bindings.next() else {
         let original = super::super::at(installation)?.ok_or(REFUSED)?;
         return crate::installer_feature_credentials::verify_at(
             installation,
             &original.credential_names()?,
         );
-    }
-    let raw = read_record(installation, &name(material.sequence - 1, "binding"))?;
-    require(digest(&raw) == material.parent_material_sha256)?;
+    };
+    require(
+        bindings.next().is_none()
+            && binding.path.parent() == Some(installation.join("evidence").as_path()),
+    )?;
+    let record = binding
+        .path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(REFUSED)?;
+    let raw = read_record(installation, record)?;
+    require(digest(&raw) == binding.sha256)?;
     let previous: SelectedMaterial = decode_record(&raw)?;
+    require(previous.sequence < material.sequence && previous.record() == record)?;
     let directory = fs::directory(&previous.directory(installation), REFUSED)?;
     let before = DirectoryIdentity::observe(&directory)?;
     require(
@@ -1040,12 +1146,31 @@ fn require_fresh_at(installation: &Path, material: &SelectedMaterial, at: u64) -
     let qualified_at = decode_record::<Value>(&qualified)?["qualified_at_unix_seconds"]
         .as_u64()
         .ok_or(REFUSED)?;
-    require(
-        at >= qualified_at.saturating_sub(120)
-            && at
-                < qualified_at
-                    .checked_add(marty_selfhost_identity::features::MAX_LEAF_SECONDS)
-                    .ok_or(REFUSED)?,
-    )?;
+    require(!lifetime_elapsed_at(qualified_at, at)?)?;
     identity::validate_material_at(&selection, &values, at)
+}
+
+fn lifetime_elapsed_at(qualified_at: u64, at: u64) -> Result<bool> {
+    require(at >= qualified_at.saturating_sub(120))?;
+    let expires_at = qualified_at
+        .checked_add(marty_selfhost_identity::features::MAX_LEAF_SECONDS)
+        .ok_or(REFUSED)?;
+    Ok(at >= expires_at)
+}
+
+#[cfg(test)]
+mod lifetime_tests {
+    use super::lifetime_elapsed_at;
+    use marty_selfhost_identity::features::MAX_LEAF_SECONDS;
+
+    #[test]
+    fn distinguishes_elapsed_lifetime_from_invalid_observation_time() {
+        let qualified_at = 10_000;
+        let deadline = qualified_at + MAX_LEAF_SECONDS;
+        assert!(lifetime_elapsed_at(qualified_at, qualified_at - 121).is_err());
+        assert!(!lifetime_elapsed_at(qualified_at, qualified_at - 120).unwrap());
+        assert!(!lifetime_elapsed_at(qualified_at, deadline - 1).unwrap());
+        assert!(lifetime_elapsed_at(qualified_at, deadline).unwrap());
+        assert!(lifetime_elapsed_at(u64::MAX, u64::MAX).is_err());
+    }
 }

@@ -7,6 +7,7 @@ mod unused;
 
 const SUPERSESSION_SCHEMA: &str = "elevenid.installer-generation-supersession/v1";
 const BASELINE_SCHEMA: &str = "elevenid.installer-generation-recovery-baseline/v1";
+const FEATURE_RENEWAL_EVIDENCE: &str = "feature-renewal";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,6 +46,20 @@ impl Supersession {
     }
     fn previous(&self) -> Attempt {
         Attempt::new(self.sequence, self.previous_attempt)
+    }
+
+    fn expired_joint(&self, installation: &Path) -> Result<Option<SavedSession>> {
+        self.previous_evidence_sha256
+            .get(FEATURE_RENEWAL_EVIDENCE)
+            .map(|digest| {
+                feature_renewal::require_expired_joint_session_at(
+                    installation,
+                    self.previous(),
+                    self.observed_at,
+                    digest,
+                )
+            })
+            .transpose()
     }
 }
 
@@ -125,7 +140,7 @@ impl GenerationRecoveryBaseline {
     pub(super) fn previous_work(&self, installation: &Path) -> Result<Option<PathBuf>> {
         Ok(self.last_helper()?.map(|value| value.work(installation)))
     }
-    fn model(&self) -> &Value {
+    pub(super) fn model(&self) -> &Value {
         match &self.data {
             BaselineRecord::Completed(value) => &value.model,
             BaselineRecord::Unused(value) => &value.model,
@@ -428,6 +443,12 @@ fn require_supersession(
     metadata: &GenerationMaterial,
 ) -> Result<()> {
     let helper = completed_helper(installation, intent)?;
+    let mut evidence = old_evidence(installation, intent.scope())?;
+    require(value.previous() == intent.scope())?;
+    let expired_joint = value.expired_joint(installation)?;
+    if let Some(digest) = value.previous_evidence_sha256.get(FEATURE_RENEWAL_EVIDENCE) {
+        evidence.insert(FEATURE_RENEWAL_EVIDENCE.into(), digest.clone());
+    }
     require(match intent.source()? {
         PlanSource::Public => previous.public_ingress(),
         PlanSource::Managed => previous.managed_ingress(),
@@ -443,7 +464,7 @@ fn require_supersession(
             && value.parent_attempt == intent.parent_attempt
             && value.parent_binding_sha256 == intent.parent_binding_sha256
             && value.parent_session_sha256 == hash(&encode(&intent.parent_session)?)
-            && value.previous_evidence_sha256 == old_evidence(installation, intent.scope())?
+            && value.previous_evidence_sha256 == evidence
             && value.previous_container_id
                 == helper.resources.as_ref().ok_or(REFUSED)?.containers["installer-generation"].id
             && value.previous_token_observed_at == metadata.observed_at()
@@ -454,6 +475,14 @@ fn require_supersession(
             && stale_from_material(installation, previous, metadata, value.observed_at)?
                 == Some(value.reason),
     )?;
+    if let Some(session) = expired_joint {
+        require(
+            !value.runtime_replacement_started
+                && value.original_create_intents.is_empty()
+                && session.receipt.resources.as_ref() == Some(&value.before_resources),
+        )?;
+        return Ok(());
+    }
     let original = helper.resources.as_ref().ok_or(REFUSED)?;
     require(
         value.before_resources.networks == original.networks
@@ -607,11 +636,26 @@ fn require_baseline(
         )) && receipt.configuration_sha256 == data.configuration_sha256
             && encode(data.inputs.prior.as_ref().ok_or(REFUSED)?)? == encode(&receipt)?
             && data.inputs.installation == installation
-            && data.inputs.services.is_empty()
-            && data.inputs.profiles == old.parent_session.inputs.profiles,
+            && data.inputs.services.is_empty(),
     )?;
     let resources = receipt.resources.as_ref().ok_or(REFUSED)?;
     require_baseline_status(resources, &receipt.status, &data.stopped_services)?;
+    if let Some(joint) = supersession.expired_joint(installation)? {
+        let mut expected = joint.inputs;
+        expected.services.clear();
+        expected.prior = Some(receipt.clone());
+        require(
+            resources == &supersession.before_resources
+                && data.model == joint.model
+                && data.stopped_services.is_empty()
+                && data.create_intents.is_empty()
+                && data.runtime_generation_root
+                    == runtime_root_before(installation, old, previous, parent, false)?
+                && encode(&expected)? == encode(&data.inputs)?,
+        )?;
+        return installer_compose::verify_input_files(installation, &receipt.input_files);
+    }
+    require(data.inputs.profiles == old.parent_session.inputs.profiles)?;
     let helper = completed_helper(installation, old)?;
     let prior = helper.resources.as_ref().ok_or(REFUSED)?;
     require(
@@ -750,6 +794,39 @@ pub(crate) fn completed_predecessor(
     Ok(result)
 }
 
+/// Derive retirement from the authenticated successor baseline. An intent
+/// alone cannot close the staged feature or allow another producer.
+pub(crate) fn expired_feature_retired(
+    installation: &Path,
+    previous: Attempt,
+    feature_sequence: u32,
+    binding_sha256: &str,
+) -> Result<bool> {
+    let scope = Attempt::new(
+        previous.sequence,
+        previous.number.checked_add(1).ok_or(REFUSED)?,
+    );
+    if optional(installation, &scope.record("supersession-baseline"))?.is_none() {
+        return Ok(false);
+    }
+    let value: Supersession = decode(&read(installation, &scope.record("supersession-intent"))?)?;
+    require(value.scope() == scope && value.previous() == previous)?;
+    let Some(digest) = value.previous_evidence_sha256.get(FEATURE_RENEWAL_EVIDENCE) else {
+        return Ok(false);
+    };
+    let baseline =
+        generation::load_preparation_baseline(installation, scope, value.parent_attempt)?;
+    require(baseline.scope() == scope && matches!(baseline.data, BaselineRecord::Completed(_)))?;
+    feature_renewal::require_retired_feature(
+        installation,
+        previous,
+        feature_sequence,
+        binding_sha256,
+        digest,
+    )?;
+    Ok(true)
+}
+
 pub(crate) fn unused_predecessor(
     installation: &Path,
     parent: &crate::installer_generation_binding::VerifiedGeneration,
@@ -853,6 +930,75 @@ fn previous_session(
     Ok((session, inputs, kind, roles))
 }
 
+fn observe_expired_joint(
+    docker: &Path,
+    runtime: &crate::installer_state::RuntimeBinding,
+    saved: &SavedSession,
+    inputs: ComposeInputs,
+) -> Result<(ComposeSession, ProjectResources)> {
+    let session = ComposeSession::new_generation(docker, runtime, inputs)?;
+    let resources = session.observe_resources()?;
+    require(
+        session.model() == &saved.model
+            && session.configuration_sha256() == saved.configuration_sha256
+            && saved.receipt.resources.as_ref() == Some(&resources),
+    )?;
+    require_baseline_status(&resources, &session.status()?, &BTreeSet::new())?;
+    Ok((session, resources))
+}
+
+/// Read a pending renewal under the installation lock without granting
+/// generation, operator selection, or runtime mutation authority.
+pub(crate) fn observe_pending_expired_joint(
+    view: &LockedInspection,
+    installation: &Path,
+    docker: &Path,
+) -> Result<Value> {
+    view.require_path_binding(installation)?;
+    crate::installer_lifecycle::require_recorded_running_intent(view, installation)?;
+    crate::installer_root_retirement::require_no_pending_for_generation(view)?;
+    let journal = view.journal();
+    let runtime = journal.runtime().ok_or(REFUSED)?;
+    let selected = generation::load_verified(
+        installation,
+        &journal.installation_id().to_string(),
+        &runtime.engine_id,
+    )?
+    .ok_or(REFUSED)?;
+    let scope = pending_scope(view, installation, &selected)?.ok_or(REFUSED)?;
+    let intent = load_intent(view, installation, scope)?;
+    let pending = generation::load_attempt(installation, scope.sequence, scope.number)?;
+    let at = now()?;
+    require(
+        intent.parent_attempt == selected.attempt()
+            && intent.parent_binding_sha256 == selected.sha256()?
+            && requires_supersession(installation, &pending, at)?,
+    )?;
+    let digest = feature_renewal::digest(installation, scope)?.ok_or(REFUSED)?;
+    let saved =
+        feature_renewal::require_expired_joint_session_at(installation, scope, at, &digest)?;
+    let (_, resources) = observe_expired_joint(docker, runtime, &saved, saved.inputs.clone())?;
+    if selected.managed_ingress() {
+        // The replacement attempt reuses private issuer custody. Validate its
+        // enrolled source and issuer lifetime while predecessors can still run.
+        let next_attempt = scope.number.checked_add(1).ok_or(REFUSED)?;
+        let plan = GenerationPlan::from_managed(view, installation, &selected, next_attempt)?;
+        plan.validate_before_producer(installation, &selected, now()?)?;
+    }
+    view.require_unchanged()?;
+    Ok(json!({
+        "selected_sequence": selected.sequence(),
+        "selected_attempt": selected.attempt(),
+        "selected_binding_sha256": selected.sha256()?,
+        "pending_sequence": scope.sequence,
+        "pending_attempt": scope.number,
+        "pending_binding_sha256": pending.sha256()?,
+        "joint_record_sha256": digest,
+        "configuration_sha256": saved.configuration_sha256,
+        "resources_sha256": hash(&encode(&resources)?),
+    }))
+}
+
 fn creation_authority(
     installation: &Path,
     value: &Supersession,
@@ -946,9 +1092,34 @@ fn admit(
     )?;
     let helper = completed_helper(installation, old)?;
     let original = helper.resources.as_ref().ok_or(REFUSED)?;
+    let expected = original
+        .containers
+        .get("installer-generation")
+        .ok_or(REFUSED)?;
+    let at = now()?;
+    let reason = stale_material(installation, previous, at)?.ok_or(REFUSED)?;
+    let metadata = GenerationMaterial::load(installation, previous)?;
+    let mut evidence = old_evidence(installation, old.scope())?;
+    let activation_exists =
+        optional(installation, &old.scope().record("activation-intent"))?.is_some();
+    let joint = if !activation_exists
+        && feature_renewal::staged_lifetime_elapsed_at(installation, old.scope(), at)? == Some(true)
+    {
+        let digest = feature_renewal::digest(installation, old.scope())?.ok_or(REFUSED)?;
+        let session = feature_renewal::require_expired_joint_session_at(
+            installation,
+            old.scope(),
+            at,
+            &digest,
+        )?;
+        evidence.insert(FEATURE_RENEWAL_EVIDENCE.into(), digest);
+        Some(session)
+    } else {
+        None
+    };
     let mut creates = BTreeMap::new();
     let mut replacement = false;
-    if optional(installation, &old.scope().record("activation-intent"))?.is_some() {
+    if activation_exists {
         let (session, _, kind, roles) = previous_session(
             installation,
             docker,
@@ -971,32 +1142,25 @@ fn admit(
                 .iter()
                 .any(|role| observed.containers.get(role) != original.containers.get(role));
     }
-    let (session, _, kind, _) = previous_session(
-        installation,
-        docker,
-        state.journal().runtime().ok_or(REFUSED)?,
-        old,
-        previous,
-        replacement,
-    )?;
-    let observed = admitted_transition(installation, old, &session, kind)?;
+    let runtime = state.journal().runtime().ok_or(REFUSED)?;
+    let observed = if let Some(joint) = joint {
+        observe_expired_joint(docker, runtime, &joint, joint.inputs.clone())?.1
+    } else {
+        let (session, _, kind, _) =
+            previous_session(installation, docker, runtime, old, previous, replacement)?;
+        let resources = admitted_transition(installation, old, &session, kind)?;
+        require(session.status()?.iter().any(|row| {
+            row["Service"] == "installer-generation"
+                && row["ID"] == expected.id
+                && row["State"] == "exited"
+                && row["ExitCode"] == 0
+        }))?;
+        resources
+    };
     require(
         observed.containers.get("installer-generation")
             == original.containers.get("installer-generation"),
     )?;
-    let expected = original
-        .containers
-        .get("installer-generation")
-        .ok_or(REFUSED)?;
-    require(session.status()?.iter().any(|row| {
-        row["Service"] == "installer-generation"
-            && row["ID"] == expected.id
-            && row["State"] == "exited"
-            && row["ExitCode"] == 0
-    }))?;
-    let at = now()?;
-    let reason = stale_material(installation, previous, at)?.ok_or(REFUSED)?;
-    let metadata = GenerationMaterial::load(installation, previous)?;
     let value = Supersession {
         schema: SUPERSESSION_SCHEMA.into(),
         installation_id: old.installation_id.clone(),
@@ -1007,7 +1171,7 @@ fn admit(
         parent_attempt: old.parent_attempt,
         parent_binding_sha256: old.parent_binding_sha256.clone(),
         parent_session_sha256: hash(&encode(&old.parent_session)?),
-        previous_evidence_sha256: old_evidence(installation, old.scope())?,
+        previous_evidence_sha256: evidence,
         previous_container_id: expected.id.clone(),
         previous_token_observed_at: metadata.observed_at(),
         previous_credential_fresh_until: metadata.observed_at().checked_add(1800).ok_or(REFUSED)?,
@@ -1043,53 +1207,22 @@ fn capture_baseline(
     crate::installer_root_retirement::require_no_pending_for_generation(state.inspection())?;
     let old = load_intent(state.inspection(), installation, value.previous())?;
     let previous = generation::load_attempt(installation, value.sequence, value.previous_attempt)?;
-    let (session, mut inputs, kind, roles) = previous_session(
-        installation,
-        docker,
-        state.journal().runtime().ok_or(REFUSED)?,
-        &old,
-        &previous,
-        value.runtime_replacement_started,
-    )?;
-    observe_previous(installation, value, &old, &session, kind, &roles)?;
-    if value.runtime_replacement_started {
-        let stop = operation(state.inspection(), scope, "supersede-stop")?;
-        session.stop_generation_consumers(state, &stop)?;
-        let (observed, _) = observe_previous(installation, value, &old, &session, kind, &roles)?;
-        let helper = completed_helper(installation, &old)?;
-        let original = helper.resources.as_ref().ok_or(REFUSED)?;
-        let incomplete = roles.iter().any(|role| {
-            observed.containers.get(role).is_none_or(|current| {
-                original
-                    .containers
-                    .get(role)
-                    .is_some_and(|before| before.id == current.id)
-            })
-        });
-        if incomplete {
-            let create = operation(state.inspection(), scope, "supersede-create")?;
-            // This closes only the already authorized stale footprint. Every
-            // new container remains stopped and the old selector is retained.
-            session.create_generation_replacements(state, &create, kind)?;
-        }
-    }
-    let op = operation(state.inspection(), scope, "supersede-observe")?;
-    observe_previous(installation, value, &old, &session, kind, &roles)?;
-    let observed = session.observe_created_generation(state, &op, kind)?;
-    let (_, creates) = observe_previous(installation, value, &old, &session, kind, &roles)?;
-    require_baseline_status(
-        observed.resources.as_ref().ok_or(REFUSED)?,
-        &observed.status,
-        &roles,
-    )?;
-    inputs.prior = Some(observed);
+    let joint = value.expired_joint(installation)?;
+    let (mut inputs, creates, roles) = if let Some(joint) = &joint {
+        (joint.inputs.clone(), BTreeMap::new(), BTreeSet::new())
+    } else {
+        capture_previous(installation, docker, state, value, &old, &previous)?
+    };
     inputs.services.clear();
-    inputs.profiles = old.parent_session.inputs.profiles.clone();
-    let complete = ComposeSession::new_generation(
-        docker,
-        state.journal().runtime().ok_or(REFUSED)?,
-        inputs.clone(),
-    )?;
+    if joint.is_none() {
+        inputs.profiles = old.parent_session.inputs.profiles.clone();
+    }
+    let runtime = state.journal().runtime().ok_or(REFUSED)?;
+    let complete = if let Some(joint) = &joint {
+        observe_expired_joint(docker, runtime, joint, inputs.clone())?.0
+    } else {
+        ComposeSession::new_generation(docker, runtime, inputs.clone())?
+    };
     let model = complete.model().clone();
     let configuration_sha256 = complete.configuration_sha256().to_owned();
     let op = operation(state.inspection(), scope, "supersede-baseline")?;
@@ -1134,6 +1267,58 @@ fn capture_baseline(
         &encode(&data)?,
     )?;
     load_baseline(state.inspection(), installation, scope)
+}
+
+fn capture_previous(
+    installation: &Path,
+    docker: &Path,
+    state: &mut LockedMaintenance,
+    value: &Supersession,
+    old: &Intent,
+    previous: &GenerationBinding,
+) -> Result<(ComposeInputs, BTreeMap<String, String>, BTreeSet<String>)> {
+    let scope = value.scope();
+    let (session, mut inputs, kind, roles) = previous_session(
+        installation,
+        docker,
+        state.journal().runtime().ok_or(REFUSED)?,
+        old,
+        previous,
+        value.runtime_replacement_started,
+    )?;
+    observe_previous(installation, value, old, &session, kind, &roles)?;
+    if value.runtime_replacement_started {
+        let stop = operation(state.inspection(), scope, "supersede-stop")?;
+        session.stop_generation_consumers(state, &stop)?;
+        let (observed, _) = observe_previous(installation, value, old, &session, kind, &roles)?;
+        let helper = completed_helper(installation, old)?;
+        let original = helper.resources.as_ref().ok_or(REFUSED)?;
+        let incomplete = roles.iter().any(|role| {
+            observed.containers.get(role).is_none_or(|current| {
+                original
+                    .containers
+                    .get(role)
+                    .is_some_and(|before| before.id == current.id)
+            })
+        });
+        if incomplete {
+            let create = operation(state.inspection(), scope, "supersede-create")?;
+            // This closes only the already authorized stale footprint. Every
+            // new container remains stopped and the old selector is retained.
+            session.create_generation_replacements(state, &create, kind)?;
+        }
+    }
+    let op = operation(state.inspection(), scope, "supersede-observe")?;
+    observe_previous(installation, value, old, &session, kind, &roles)?;
+    let observed = session.observe_created_generation(state, &op, kind)?;
+    let (_, creates) = observe_previous(installation, value, old, &session, kind, &roles)?;
+    require_baseline_status(
+        observed.resources.as_ref().ok_or(REFUSED)?,
+        &observed.status,
+        &roles,
+    )?;
+    inputs.prior = Some(observed);
+    Ok((inputs, creates, roles))
 }
 
 /// Find the last immutable attempt for the one next selected sequence. The
@@ -1292,17 +1477,25 @@ pub(super) fn stop_before_attempt(
     let value = load_supersession(state.inspection(), installation, scope)?;
     let old = load_intent(state.inspection(), installation, value.previous())?;
     let previous = generation::load_attempt(installation, scope.sequence, value.previous_attempt)?;
-    let (session, _, kind, roles) = previous_session(
-        installation,
-        docker,
-        state.journal().runtime().ok_or(REFUSED)?,
-        &old,
-        &previous,
-        value.runtime_replacement_started,
-    )?;
-    observe_previous(installation, &value, &old, &session, kind, &roles)?;
     let op = operation(state.inspection(), scope, "supersede-pause")?;
-    let receipt = session.stop_generation_runtime(state, &op, kind)?;
+    let runtime = state.journal().runtime().ok_or(REFUSED)?;
+    let receipt = if let Some(joint) = value.expired_joint(installation)? {
+        let mut inputs = joint.inputs.clone();
+        inputs.services.clear();
+        let (session, _) = observe_expired_joint(docker, runtime, &joint, inputs)?;
+        session.stop_retained_generation_runtime(state, &op)?
+    } else {
+        let (session, _, kind, roles) = previous_session(
+            installation,
+            docker,
+            runtime,
+            &old,
+            &previous,
+            value.runtime_replacement_started,
+        )?;
+        observe_previous(installation, &value, &old, &session, kind, &roles)?;
+        session.stop_generation_runtime(state, &op, kind)?
+    };
     Ok(json!({"schema":"elevenid.installer-generation-stop/v1",
         "installation_id":value.installation_id,"sequence":scope.sequence,"attempt":scope.number,
         "command_succeeded":receipt.command_succeeded,"observation_validated":receipt.observation_validated,

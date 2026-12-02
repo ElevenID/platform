@@ -863,12 +863,24 @@ fn activate_material(
     state.require_unchanged()
 }
 
-fn completed_sessions(installation: &Path) -> Result<Vec<(SavedSession, SavedSession)>> {
-    let mut result = Vec::new();
+#[derive(Default)]
+struct FeatureHistory {
+    sessions: Vec<(SavedSession, SavedSession)>,
+    terminal: usize,
+}
+
+fn completed_sessions(installation: &Path) -> Result<FeatureHistory> {
+    let mut result = FeatureHistory::default();
     let all = materials(installation)?;
     for (position, (material, raw)) in all.iter().enumerate() {
         let Some(bytes) = optional_record(installation, &record(material.sequence, "completed"))?
         else {
+            if material.renewal_receipt_sha256.is_some()
+                && super::renewal::is_retired(installation, material.sequence)?
+            {
+                result.terminal += 1;
+                continue;
+            }
             require(position + 1 == all.len())?;
             break;
         };
@@ -896,7 +908,8 @@ fn completed_sessions(installation: &Path) -> Result<Vec<(SavedSession, SavedSes
                     && complete.session_sha256 == session_hash(&session)?,
             )?;
             require_joint_session(installation, material, &parent, &session)?;
-            result.push((parent, session));
+            result.sessions.push((parent, session));
+            result.terminal += 1;
             continue;
         }
         let complete: Completed = decode_record(&bytes)?;
@@ -973,7 +986,10 @@ fn completed_sessions(installation: &Path) -> Result<Vec<(SavedSession, SavedSes
             installation,
             &complete.session.receipt.input_files,
         )?;
-        result.push((intent.parent_session, complete.session));
+        result
+            .sessions
+            .push((intent.parent_session, complete.session));
+        result.terminal += 1;
     }
     Ok(result)
 }
@@ -1339,7 +1355,7 @@ pub(crate) fn require_session_extension(
     if target == initial {
         return Ok(());
     }
-    for (parent, session) in completed_sessions(installation)?.into_iter().rev() {
+    for (parent, session) in completed_sessions(installation)?.sessions.into_iter().rev() {
         if session_hash(&session)? == target {
             target = session_hash(&parent)?;
             if target == initial {
@@ -1359,11 +1375,11 @@ pub(crate) fn extend_session(
     if super::super::load(view)?.is_none() {
         return Ok(baseline);
     }
-    let sessions = completed_sessions(installation)?;
+    let history = completed_sessions(installation)?;
     if let Some((root, _, _)) = root_at(installation)? {
-        require(fs::file_names(&root, REFUSED)?.len() == sessions.len())?;
+        require(fs::file_names(&root, REFUSED)?.len() == history.terminal)?;
     }
-    let Some((_, latest)) = sessions.last() else {
+    let Some((_, latest)) = history.sessions.last() else {
         return Ok(baseline);
     };
     if require_session_extension(installation, &baseline, latest).is_ok() {
