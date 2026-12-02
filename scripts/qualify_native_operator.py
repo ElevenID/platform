@@ -109,12 +109,22 @@ def qualify(args: argparse.Namespace) -> str:
                 inventory = expected_inventory(output / OPERATOR, **selection)
                 with (output / INVENTORY).open("x", encoding="utf-8", newline="\n") as stream:
                     stream.write(json.dumps(inventory, sort_keys=True) + "\n")
-        if args.test_product_repo is not None:
+        if args.arm64_smoke or args.test_product_repo is not None:
+            env.update(
+                MARTY_OPERATOR_TEST_RELEASE_ASSETS=str(args.directory.resolve(strict=True)),
+                MARTY_OPERATOR_TEST_GH=str(args.gh.resolve(strict=True)),
+                MARTY_OPERATOR_TEST_VERIFIER_STAGE=str(args.cosign.resolve(strict=True).parent),
+            )
+            subprocess.run(
+                [*cargo, "test", *build_options, "--features", "product-replay-test",
+                 "--test", "signed_product_replay", "--", "--ignored"],
+                cwd=ROOT, env=env, check=True,
+            )
+        if args.test_product_repo is not None and not args.arm64_smoke:
             product = args.test_product_repo.resolve(strict=True)
             if not (product / "deploy-config/catalog/services.json").is_file():
                 raise ValueError("operator test fixtures require a product root with its service catalog")
             env["MARTY_OPERATOR_TEST_PRODUCT_REPO"] = str(product)
-        if args.test_product_repo is not None and not args.arm64_smoke:
             subprocess.run([*cargo, "test", *build_options, "--no-run"], cwd=ROOT, env=env, check=True)
             subprocess.run([*cargo, "test", *build_options, "--test", "frozen_cli"], cwd=ROOT, env=env, check=True)
             subprocess.run([*cargo, "test", *build_options, "--lib", "installer_verify::"],
@@ -126,15 +136,6 @@ def qualify(args: argparse.Namespace) -> str:
             subprocess.run([*cargo, "test", *build_options, "--lib", "installer_fetch::tests"],
                            cwd=ROOT, env=env, check=True)
             subprocess.run([*cargo, "test", *build_options, "--lib", "installer_rootless_storage_canary::tests"],
-                           cwd=ROOT, env=env, check=True)
-        if args.test_product_repo is not None:
-            env.update(
-                MARTY_OPERATOR_TEST_RELEASE_ASSETS=str(args.directory.resolve(strict=True)),
-                MARTY_OPERATOR_TEST_GH=str(args.gh.resolve(strict=True)),
-                MARTY_OPERATOR_TEST_VERIFIER_STAGE=str(args.cosign.resolve(strict=True).parent),
-            )
-            subprocess.run([*cargo, "test", *build_options, "--lib",
-                            "authentic_application_bundle_prepares_without_runtime", "--", "--ignored"],
                            cwd=ROOT, env=env, check=True)
     return receipt_digest
 
