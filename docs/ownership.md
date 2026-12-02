@@ -356,6 +356,27 @@ The application continues to own grant route authorization, minting,
 verification, and replay handling. Pinned dependency adoption qualifies both
 the operator's foundation validation and the service authority selection.
 
+## Kubernetes OpenBao bootstrap inputs
+
+The Platform command `scripts/stage_kubernetes_openbao_inputs.py` stages the
+exact installer operator, OpenBao initializer, and two Kubernetes catalogs from
+one independently selected stable or nightly application installer build. It
+uses the same source, tag, run, attempt, asset directory and pinned verifier
+arguments as the Helm values projection. Supply a new absolute output directory
+in a private caller-owned parent. A completed directory has an
+`openbao-bootstrap-inputs.json` receipt with the exact inventory, archive and
+file digests. The operator and initializer remain non-executable.
+
+Use `--require-bootstrap-contract` when preparing for standalone native
+publication. It requires the dedicated Kubernetes bootstrap requirement
+in the signed bundle and stages its exact bytes in a version 2 receipt.
+The standalone native operator must match that contract before cluster writes.
+
+The application transport still owns fresh namespace initialization,
+credential provisioning, renewal and recovery. Its migration must compare the
+signed catalogs with the native operator contracts before any cluster writes
+and preserve the existing lifecycle tests.
+
 ### Binding candidate acquisition to the retained installation
 
 Keep the acquisition directory and the native
