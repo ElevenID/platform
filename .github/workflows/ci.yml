@@ -58,7 +58,13 @@ jobs:
           repository="$(gh api repositories/1140864197 |
             python3 scripts/product_package_identity.py --producer-repository ElevenID/marty-ui)"
           printf 'repository=%s\n' "$repository" >> "$GITHUB_OUTPUT"
-      - name: Build the native operator from authenticated product inputs
+      - name: Prepare the static Linux operator toolchain
+        run: |
+          set -euo pipefail
+          rustup target add --toolchain 1.95.0 x86_64-unknown-linux-musl
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends musl-tools cmake binutils
+      - name: Qualify the static operator from authenticated product inputs
         env:
           GH_TOKEN: ${{ github.token }}
           PRODUCT_DOWNLOAD_REPOSITORY: ${{ steps.product-source.outputs.repository }}
@@ -87,7 +93,9 @@ jobs:
           python3 scripts/qualify_native_operator.py --directory "$scratch/assets" \
             --target-dir "$scratch/target" --cosign "$scratch/cosign" \
             --gh "$scratch/gh_2.103.2_linux_amd64/bin/gh" --tag v1.1.292 \
-            --source-sha ab8c96626100418f8a88a883380e807a575fbe16 --run-id 44026007182 --run-attempt 1
+            --source-sha ab8c96626100418f8a88a883380e807a575fbe16 --run-id 44026007182 --run-attempt 1 \
+            --release-dir "$scratch/unsigned-subjects" --platform-source-sha "$GITHUB_SHA" \
+            --platform-tag v0.0.0 --platform-run-id "$GITHUB_RUN_ID" --platform-run-attempt "$GITHUB_RUN_ATTEMPT"
           printf 'MARTY_OPERATOR_QUALIFICATION_SCRATCH=%s\n' "$scratch" >> "$GITHUB_ENV"
           trap - EXIT
 

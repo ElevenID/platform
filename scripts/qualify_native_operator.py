@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -17,6 +18,18 @@ from verify_platform_operator import INVENTORY, OPERATOR, expected_inventory
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "rust/crates/deployment-catalog/Cargo.toml"
+RELEASE_TARGET = "x86_64-unknown-linux-musl"
+
+
+def require_static_operator(executable: Path) -> None:
+    output = subprocess.check_output(
+        ["readelf", "-h", "-l", "-d", str(executable)],
+        env={**os.environ, "LC_ALL": "C"}, text=True,
+    )
+    if not re.search(r"^\s*Machine:\s+Advanced Micro Devices X86-64\s*$", output, re.MULTILINE):
+        raise ValueError("operator release must be Linux amd64 ELF")
+    if re.search(r"^\s*INTERP\b|\(NEEDED\)", output, re.MULTILINE):
+        raise ValueError("operator release must not require a dynamic loader or shared library")
 
 
 def qualify(args: argparse.Namespace) -> str:
@@ -51,11 +64,16 @@ def qualify(args: argparse.Namespace) -> str:
         cargo = ["cargo", "+1.95.0"]
         build_options = ["--locked", "--manifest-path", str(MANIFEST), "--target-dir", str(target)]
         if release:
-            env.update(MARTY_DEPLOY_SOURCE_SHA=revision, MARTY_DEPLOY_RELEASE_TAG=args.platform_tag)
-            build_options.append("--release")
+            env.update(
+                MARTY_DEPLOY_SOURCE_SHA=revision, MARTY_DEPLOY_RELEASE_TAG=args.platform_tag,
+                CC_x86_64_unknown_linux_musl="musl-gcc",
+            )
+            build_options.extend(["--release", "--target", RELEASE_TARGET])
         subprocess.run([*cargo, "build", *build_options, "--bin", "marty-deploy"], cwd=ROOT, env=env, check=True)
-        profile = "release" if release else "debug"
-        executable = target / profile / ("marty-deploy.exe" if os.name == "nt" else "marty-deploy")
+        profile = target / RELEASE_TARGET / "release" if release else target / "debug"
+        executable = profile / ("marty-deploy.exe" if os.name == "nt" else "marty-deploy")
+        if release:
+            require_static_operator(executable)
         expected = json.loads((ROOT / "contracts/deployment-catalog-cli-help.json").read_bytes())
         for command in ("root", "kubernetes-application-token-contract"):
             arguments = [] if command == "root" else [command]
