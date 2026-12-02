@@ -1,12 +1,9 @@
 //! Read application-owned inputs only when a fixture test uses them.
-use std::{fs, path::PathBuf};
+use std::fs;
 
-pub(crate) fn root() -> PathBuf {
-    std::env::var_os("MARTY_OPERATOR_TEST_PRODUCT_REPO")
-        .or_else(|| option_env!("MARTY_OPERATOR_TEST_PRODUCT_REPO").map(Into::into))
-        .map(PathBuf::from)
-        .expect("set MARTY_OPERATOR_TEST_PRODUCT_REPO to the pinned application test inputs")
-}
+#[path = "../tests/support/product_root.rs"]
+mod product_root;
+pub(crate) use product_root::root;
 
 pub(crate) fn text(name: &str) -> String {
     let path = root().join(name);
