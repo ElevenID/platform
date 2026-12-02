@@ -617,21 +617,14 @@ impl VerificationTools {
         attempt: u64,
         mut invoke: impl FnMut(&Path, &[&str], &Path) -> Result<String>,
     ) -> Result<String> {
-        let application_workflow = [
-            ".github/workflows/nightly-release.yml",
-            APPLICATION_STABLE_WORKFLOW,
-            ".github/workflows/installer-promote.yml",
-            crate::installer_release::ACCEPTANCE_WORKFLOW,
-        ]
-        .contains(&workflow);
-        if !((repository == REPOSITORY && application_workflow)
-            || (repository == APPLICATION_REPOSITORY
-                && matches!(
-                    workflow,
-                    APPLICATION_STABLE_WORKFLOW
-                        | release::APPLICATION_NIGHTLY_WORKFLOW
-                        | release::PROMOTION_WORKFLOW
-                ))
+        let application_workflow = matches!(
+            workflow,
+            APPLICATION_STABLE_WORKFLOW
+                | release::APPLICATION_NIGHTLY_WORKFLOW
+                | release::PROMOTION_WORKFLOW
+                | release::ACCEPTANCE_WORKFLOW
+        );
+        if !((matches!(repository, REPOSITORY | APPLICATION_REPOSITORY) && application_workflow)
             || (repository == PLATFORM_REPOSITORY
                 && matches!(
                     workflow,
@@ -881,12 +874,13 @@ mod tests {
     }
 
     #[test]
-    fn renamed_application_only_authorizes_its_release_and_promotion_roles() {
+    fn renamed_application_authorizes_its_own_release_promotion_and_acceptance_roles() {
         let (_directory, subject, tools) = fixture();
         for workflow in [
             APPLICATION_STABLE_WORKFLOW,
             release::APPLICATION_NIGHTLY_WORKFLOW,
             release::PROMOTION_WORKFLOW,
+            release::ACCEPTANCE_WORKFLOW,
         ] {
             let application = certificate()
                 .replace(REPOSITORY, APPLICATION_REPOSITORY)
@@ -903,19 +897,17 @@ mod tests {
                 )
                 .unwrap();
         }
-        for workflow in [PLATFORM_OPERATOR_WORKFLOW, release::ACCEPTANCE_WORKFLOW] {
-            assert!(tools
-                .verify_with_producer(
-                    &subject,
-                    APPLICATION_REPOSITORY,
-                    workflow,
-                    SOURCE,
-                    42,
-                    2,
-                    |_, _, _| panic!("workflow is outside the release or promotion scope"),
-                )
-                .is_err());
-        }
+        assert!(tools
+            .verify_with_producer(
+                &subject,
+                APPLICATION_REPOSITORY,
+                PLATFORM_OPERATOR_WORKFLOW,
+                SOURCE,
+                42,
+                2,
+                |_, _, _| panic!("platform workflow is outside the application scope"),
+            )
+            .is_err());
     }
 
     #[test]
