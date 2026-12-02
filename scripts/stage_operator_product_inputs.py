@@ -18,6 +18,7 @@ BUNDLE = "prepared-selfhost-bundle.zip"
 BUNDLE_PREFIX = "selfhost-prepared/"
 RECEIPT = "operator-product-inputs.json"
 MAX_INPUT_BYTES = 1024 * 1024
+BOOTSTRAP_REQUIRED = "deploy-config/catalog/kubernetes-bootstrap-required.json"
 INPUT_PATHS = (
     ".env.selfhost.production.example",
     "deploy-config/catalog/kubernetes-application-tokens.json",

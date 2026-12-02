@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import zipfile
 
 from prepare_kubernetes_helm_values import authenticate_inputs, encode, private_directory, write_exclusive
-from stage_operator_product_inputs import BUNDLE, read_bundle_inputs
+from stage_operator_product_inputs import BOOTSTRAP_REQUIRED, BUNDLE, read_bundle_inputs
 from verify_installer_provenance import PRODUCER_REPOSITORIES, REPOSITORY
 from verify_stable_installer import ARTIFACT_LIMITS
 
@@ -24,10 +25,17 @@ BUNDLE_PATHS = (
 )
 
 
-def collect_inputs(assets: Path, inventory: dict) -> dict[str, bytes]:
+def collect_inputs(assets: Path, inventory: dict, *, require_bootstrap_contract: bool) -> dict[str, bytes]:
     entries = {entry["name"]: entry for entry in inventory["artifacts"]}
-    data = read_bundle_inputs(assets / BUNDLE, entries[BUNDLE], paths=BUNDLE_PATHS,
+    paths = (*BUNDLE_PATHS, BOOTSTRAP_REQUIRED) if require_bootstrap_contract else BUNDLE_PATHS
+    data = read_bundle_inputs(assets / BUNDLE, entries[BUNDLE], paths=paths,
                               description="OpenBao bootstrap")
+    if require_bootstrap_contract:
+        requirement = json.loads(data[BOOTSTRAP_REQUIRED])
+        if (not isinstance(requirement, dict)
+                or requirement.get("schema") != "marty.kubernetes-bootstrap-required/v1"
+                or requirement.get("stack") != "kubernetes-production"):
+            raise ValueError("signed Kubernetes bootstrap requirement identity differs")
     selected = entries[OPERATOR]
     if not 0 < selected["size"] <= ARTIFACT_LIMITS[OPERATOR]:
         raise ValueError("signed operator size falls outside the installer bound")
@@ -41,7 +49,8 @@ def collect_inputs(assets: Path, inventory: dict) -> dict[str, bytes]:
 
 def stage(*, assets: Path, runtime_source_sha: str, release_tag: str,
           build_run_id: int, build_run_attempt: int, gh: Path, cosign: Path,
-          output: Path, producer_repository: str = REPOSITORY) -> None:
+          output: Path, producer_repository: str = REPOSITORY,
+          require_bootstrap_contract: bool = False) -> None:
     if not output.is_absolute() or ".." in output.parts or not output.name:
         raise ValueError("OpenBao bootstrap staging requires a new absolute output directory")
     inventory, raw = authenticate_inputs(
@@ -49,10 +58,11 @@ def stage(*, assets: Path, runtime_source_sha: str, release_tag: str,
         build_run_id=build_run_id, build_run_attempt=build_run_attempt, gh=gh, cosign=cosign,
         producer_repository=producer_repository,
     )
-    data = collect_inputs(assets, inventory)
+    data = collect_inputs(assets, inventory, require_bootstrap_contract=require_bootstrap_contract)
     bundle = next(entry for entry in inventory["artifacts"] if entry["name"] == BUNDLE)
     receipt = {
-        "schema": "elevenid.openbao-bootstrap-inputs/v1",
+        "schema": ("elevenid.openbao-bootstrap-inputs/v2" if require_bootstrap_contract
+                   else "elevenid.openbao-bootstrap-inputs/v1"),
         "producer_repository": inventory["repository"],
         "source_sha": inventory["source_sha"],
         "release_tag": inventory["release_tag"],
@@ -89,6 +99,8 @@ def main() -> None:
     for name in ("build-run-id", "build-run-attempt"):
         parser.add_argument("--" + name, type=int, required=True)
     parser.add_argument("--producer-repository", choices=PRODUCER_REPOSITORIES, default=REPOSITORY)
+    parser.add_argument("--require-bootstrap-contract", action="store_true",
+                        help="require the release member for standalone native publication")
     try:
         stage(**vars(parser.parse_args()))
     except (OSError, ValueError, zipfile.BadZipFile) as error:
