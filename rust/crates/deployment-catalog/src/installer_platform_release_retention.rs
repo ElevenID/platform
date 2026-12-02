@@ -2,8 +2,10 @@
 //! All bytes are verified in private staging before the directory is published.
 
 use super::{
-    check_candidate_pairing, check_platform_release, operator_digest, read_private_record, sidecar,
-    CheckedPlatformRelease, PlatformReleaseDigests, Result,
+    check_candidate_pairing, check_platform_release, operator_digest,
+    platform_operator_inventory::{Version, ARM64},
+    read_private_bytes, read_private_record, sidecar, CheckedPlatformRelease,
+    PlatformReleaseDigests, Result,
 };
 use crate::{
     installer_host_fs::{self as host_fs, RenameMode},
@@ -130,21 +132,12 @@ fn retain_selection(
     };
     let source = Path::new(source);
     publish(destination, |directory| {
-        for (input, name, limit) in [
-            (source.join(OPERATOR), OPERATOR, 512 * 1024 * 1024),
-            (
-                source.join(OPERATOR_INVENTORY),
-                OPERATOR_INVENTORY,
-                16 * 1024,
-            ),
-            (
-                Path::new(product_inventory).into(),
-                PRODUCT_INVENTORY,
-                MAX_RECORD,
-            ),
-        ] {
-            copy_signed(&input, &directory.join(name), limit)?;
-        }
+        copy_operator_subjects(source, directory)?;
+        copy_signed(
+            Path::new(product_inventory),
+            &directory.join(PRODUCT_INVENTORY),
+            MAX_RECORD,
+        )?;
         copy_private(
             &source.join(PRODUCT_INPUTS),
             &directory.join(PRODUCT_INPUTS),
@@ -191,6 +184,25 @@ fn retain_selection(
             verified,
         ))
     })
+}
+
+fn copy_operator_subjects(source: &Path, directory: &Path) -> Result<()> {
+    let inventory = directory.join(OPERATOR_INVENTORY);
+    copy_signed(&source.join(OPERATOR_INVENTORY), &inventory, 16 * 1024)?;
+    let version = Version::from_inventory(&read_private_bytes(&inventory, 16 * 1024)?)?;
+    copy_signed(
+        &source.join(OPERATOR),
+        &directory.join(OPERATOR),
+        512 * 1024 * 1024,
+    )?;
+    if version == Version::V2 {
+        copy_signed(
+            &source.join(ARM64),
+            &directory.join(ARM64),
+            512 * 1024 * 1024,
+        )?;
+    }
+    Ok(())
 }
 
 fn copy_signed(source: &Path, target: &Path, limit: u64) -> Result<()> {
@@ -895,6 +907,50 @@ mod tests {
             .permissions(Permissions::from_mode(0o700))
             .tempdir()
             .unwrap()
+    }
+
+    #[test]
+    fn retained_operator_roster_follows_the_inventory_version() {
+        for (version, dual) in [(1, false), (2, true)] {
+            let source = private_directory();
+            let destination = private_directory();
+            let write = |name: &str, bytes: &[u8]| {
+                let subject = source.path().join(name);
+                for path in [
+                    subject.clone(),
+                    sidecar(&subject, PROOFS[0]),
+                    sidecar(&subject, PROOFS[1]),
+                ] {
+                    OpenOptions::new()
+                        .create_new(true)
+                        .write(true)
+                        .mode(0o600)
+                        .open(path)
+                        .unwrap()
+                        .write_all(bytes)
+                        .unwrap();
+                }
+            };
+            write(OPERATOR, b"amd64");
+            write(ARM64, b"arm64");
+            let inventory =
+                format!(r#"{{"schema":"elevenid.platform-operator-inventory/v{version}"}}"#);
+            write(OPERATOR_INVENTORY, inventory.as_bytes());
+            copy_operator_subjects(source.path(), destination.path()).unwrap();
+            assert_eq!(
+                fs::read(destination.path().join(OPERATOR)).unwrap(),
+                b"amd64"
+            );
+            let peer = destination.path().join(ARM64);
+            assert_eq!(peer.exists(), dual);
+            assert_eq!(sidecar(&peer, PROOFS[0]).exists(), dual);
+            assert_eq!(sidecar(&peer, PROOFS[1]).exists(), dual);
+            if dual {
+                let missing_proof = sidecar(&source.path().join(ARM64), PROOFS[0]);
+                fs::remove_file(missing_proof).unwrap();
+                assert!(copy_operator_subjects(source.path(), private_directory().path()).is_err());
+            }
+        }
     }
 
     fn product() -> Identity {

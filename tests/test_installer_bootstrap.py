@@ -597,16 +597,20 @@ def test_actual_bootstrap_certificate_policy_rejects_mismatch(field, value, repo
 
 @pytest.mark.skipif(os.name == "nt" or not shutil.which("jq"),
                     reason="requires Linux bootstrap tools and permissions")
-@pytest.mark.parametrize("repo,change,refusal", [
-    ("marty-ui", None, None),
-    ("application", None, None),
-    ("application", "platform-operator-inventory.json", "Platform inventory differs"),
-    ("application", "operator-product-inputs.json", "Application input receipt differs"),
-    ("application", "installer-admission.json", "Application admission differs"),
-    ("application", "installer-inventory.json", "Application inventory differs"),
-    ("application", "marty-deploy-linux-amd64", "Platform operator differs"),
+@pytest.mark.parametrize("repo,version,change,refusal", [
+    ("marty-ui", 1, None, None),
+    ("application", 1, None, None),
+    ("application", 1, "platform-operator-inventory.json", "Platform inventory differs"),
+    ("application", 1, "operator-product-inputs.json", "Application input receipt differs"),
+    ("application", 1, "installer-admission.json", "Application admission differs"),
+    ("application", 1, "installer-inventory.json", "Application inventory differs"),
+    ("application", 1, "marty-deploy-linux-amd64", "Platform operator differs"),
+    ("application", 2, None, None),
+    ("marty-ui", 2, None, None),
+    ("application", 2, "marty-deploy-linux-arm64", "Platform arm64 operator differs"),
+    ("application", 2, "mixed-schema", "Invalid selected platform operator inventory"),
 ])
-def test_platform_release_executes_only_the_bound_operator(tmp_path, repo, change, refusal):
+def test_platform_release_executes_only_the_bound_operator(tmp_path, repo, version, change, refusal):
     fixtures = tmp_path / "fixtures"
     fixtures.mkdir()
     stage = tmp_path / "stage"
@@ -647,22 +651,32 @@ def test_platform_release_executes_only_the_bound_operator(tmp_path, repo, chang
         f'echo operator-ran >&2\necho {platform_source}:{platform_tag}\n'
     ).encode()
     operator_path, operator_sha = asset(f"{platform_base}/{platform_tag}", operator, operator_bytes)
+    record = dict(schema=f"elevenid.platform-operator-inventory/v{version}", repository="ElevenID/platform",
+                  source_sha=platform_source, release_tag=platform_tag, build_run_id=11,
+                  build_run_attempt=1, product_inputs_sha256=receipt_sha)
+    amd64 = dict(name=operator, size=len(operator_bytes), sha256=operator_sha)
+    peer = "marty-deploy-linux-arm64"
+    paths = [product_inventory, product_admission, receipt, operator_path]
+    if version == 1:
+        record.update(platform="linux/amd64", operator=amd64)
+    else:
+        peer_bytes = b"#!/bin/sh\necho peer-must-not-run >&2\nexit 9\n"
+        peer_path, peer_sha = asset(f"{platform_base}/{platform_tag}", peer, peer_bytes)
+        paths.append(peer_path)
+        record["operators"] = {"linux/amd64": amd64,
+                               "linux/arm64": dict(name=peer, size=len(peer_bytes), sha256=peer_sha)}
+        if change == "mixed-schema":
+            record["operator"] = amd64
     inventory, inventory_sha = asset(
-        f"{platform_base}/{platform_tag}", "platform-operator-inventory.json",
-        dict(schema="elevenid.platform-operator-inventory/v1", repository="ElevenID/platform",
-             platform="linux/amd64", source_sha=platform_source, release_tag=platform_tag,
-             build_run_id=11, build_run_attempt=1, product_inputs_sha256=receipt_sha,
-             operator=dict(name=operator, size=len(operator_bytes), sha256=operator_sha)),
+        f"{platform_base}/{platform_tag}", "platform-operator-inventory.json", record,
     )
     asset(f"{platform_base}/installer-admission-{platform_tag}", "platform-installer-admission.json",
           dict(schema="elevenid.platform-installer-admission/v1", repository="ElevenID/platform",
                platform="linux/amd64", status="accepted", operator_inventory_sha256=inventory_sha,
                product_admission_sha256=product_admission_sha, promotion_source_sha="d" * 40,
                promotion_run_id=12, promotion_run_attempt=3))
-    if change:
-        changed = {path.name: path for path in (
-            product_inventory, product_admission, receipt, operator_path, inventory
-        )}[change]
+    if change and change != "mixed-schema":
+        changed = {path.name: path for path in [*paths, inventory]}[change]
         changed.write_bytes(changed.read_bytes() + b"\n")
 
     source = SCRIPT.read_text().split("    run_field() {", 1)[1]
@@ -690,13 +704,18 @@ verify() {{ printf '%s %s %s %s %s\\n' "${{1##*/}}" "$2" "$3" "$4" "$5:$6"; }}
         return
     assert result.returncode == 0, result.stderr
     assert "operator-ran" in result.stderr
-    assert result.stdout.splitlines() == [
+    assert "peer-must-not-run" not in result.stderr
+    expected = [
         f"platform-installer-admission.json installer-promote.yml {'d' * 40} 12 3:ElevenID/platform",
         f"platform-operator-inventory.json operator-release.yml {platform_source} 11 1:ElevenID/platform",
         f"installer-admission.json installer-promote.yml {'c' * 40} 22 1:{product_signer}",
         f"installer-inventory.json cd.yml {product_source} 21 2:{product_signer}",
         f"{operator} operator-release.yml {platform_source} 11 1:ElevenID/platform",
     ]
+    if version == 2:
+        expected.append(f"{peer} operator-release.yml {platform_source} 11 1:ElevenID/platform")
+        assert (stage / peer).stat().st_mode & 0o777 == 0o600
+    assert result.stdout.splitlines() == expected
     assert (stage / operator).stat().st_mode & 0o777 == 0o600
     assert (stage / "marty-deploy").stat().st_mode & 0o777 == 0o700
 
