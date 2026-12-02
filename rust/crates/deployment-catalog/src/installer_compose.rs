@@ -3073,7 +3073,7 @@ impl ComposeSession {
             foundation.validate_model(&model)?;
         }
         if let Some(selection) = external_oidc {
-            selection.validate_model(&model)?;
+            selection.validate_model_for_inputs(&session.inputs, &model)?;
         }
         if let Some(selection) = external_postgres {
             selection.validate_model(&model)?;
@@ -3165,7 +3165,7 @@ impl ComposeSession {
         }
         if let Some(selection) = crate::installer_oidc::for_inputs(&self.inputs)? {
             if !self.model.is_null() {
-                selection.validate_model(&self.model)?;
+                selection.validate_model_for_inputs(&self.inputs, &self.model)?;
             }
         }
         if let Some(selection) = crate::installer_postgres::for_inputs(&self.inputs)? {

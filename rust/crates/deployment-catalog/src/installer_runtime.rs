@@ -567,6 +567,8 @@ pub(crate) struct OperatorPredecessorUnit {
     active_state: String,
     sub_state: String,
     fragment_path: String,
+    #[serde(skip)]
+    verified_local_mask: bool,
 }
 impl OperatorPredecessorUnit {
     fn parse(output: &str) -> Result<Self> {
@@ -597,6 +599,7 @@ impl OperatorPredecessorUnit {
             active_state: values["ActiveState"].into(),
             sub_state: values["SubState"].into(),
             fragment_path: values["FragmentPath"].into(),
+            verified_local_mask: false,
         })
     }
 
@@ -608,9 +611,46 @@ impl OperatorPredecessorUnit {
             && self.sub_state == "dead")
             || (self.load_state == "masked"
                 && self.unit_file_state == "masked"
-                && self.fragment_path == "/dev/null"
+                && (self.fragment_path == "/dev/null" || self.verified_local_mask)
                 && matches!(self.active_state.as_str(), "inactive" | "failed")
                 && matches!(self.sub_state.as_str(), "dead" | "failed"))
+    }
+
+    fn verify_local_mask(&mut self, unit: &str, uid: u32) {
+        if self.load_state != "masked" || self.unit_file_state != "masked" {
+            return;
+        }
+        // Some user managers report the mask symlink instead of its target.
+        // Bind that path to this exact named unit and verify the actual link.
+        let path = Path::new(&self.fragment_path);
+        self.verified_local_mask = (|| {
+            let parent = path.parent()?;
+            if !path.is_absolute()
+                || path.file_name().and_then(|name| name.to_str()) != Some(unit)
+                || self.fragment_path.chars().any(char::is_control)
+                || fs::canonicalize(parent).ok()?.as_path() != parent
+                || trusted_ancestors(path).is_err()
+            {
+                return None;
+            }
+            let before = fs::symlink_metadata(path).ok()?;
+            if !before.file_type().is_symlink()
+                || before.nlink() != 1
+                || (before.uid() != uid && before.uid() != 0)
+                || fs::read_link(path).ok()?.as_path() != Path::new("/dev/null")
+            {
+                return None;
+            }
+            let after = fs::symlink_metadata(path).ok()?;
+            (after.file_type().is_symlink()
+                && before.ino() == after.ino()
+                && before.dev() == after.dev()
+                && before.ctime() == after.ctime()
+                && before.ctime_nsec() == after.ctime_nsec()
+                && after.nlink() == 1)
+                .then_some(())
+        })()
+        .is_some();
     }
 }
 
@@ -665,7 +705,9 @@ fn observe_operator_predecessor_units_at(
             budget.min(Duration::from_secs(10)),
             4096,
         )?;
-        result.insert(name.clone(), OperatorPredecessorUnit::parse(&output)?);
+        let mut observed = OperatorPredecessorUnit::parse(&output)?;
+        observed.verify_local_mask(name, uid);
+        result.insert(name.clone(), observed);
     }
     Ok(result)
 }
@@ -1326,6 +1368,34 @@ mod tests {
         ] {
             assert!(OperatorPredecessorUnit::parse(&invalid).is_err());
         }
+    }
+
+    #[test]
+    fn predecessor_unit_fragment_can_be_a_verified_mask_symlink() {
+        let d = private_temp();
+        let name = "lifecycle-marty-00000000-0000-0000-0000-000000000001.service";
+        let path = d.path().join(name);
+        let observed = format!(
+            "LoadState=masked\nUnitFileState=masked\nActiveState=inactive\nSubState=dead\nFragmentPath={}\n",
+            path.display()
+        );
+        let mut unit = OperatorPredecessorUnit::parse(&observed).unwrap();
+        let uid = unsafe { libc::geteuid() };
+        unit.verify_local_mask(name, uid);
+        assert!(!unit.quiescent());
+        fs::write(&path, b"not a mask").unwrap();
+        unit.verify_local_mask(name, uid);
+        assert!(!unit.quiescent());
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", &path).unwrap();
+        unit.verify_local_mask(name, uid);
+        assert!(!unit.quiescent());
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink("/dev/null", &path).unwrap();
+        unit.verify_local_mask("different.service", uid);
+        assert!(!unit.quiescent());
+        unit.verify_local_mask(name, uid);
+        assert!(unit.quiescent());
     }
 
     #[test]

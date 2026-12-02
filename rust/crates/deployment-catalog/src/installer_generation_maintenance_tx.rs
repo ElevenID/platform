@@ -31,7 +31,8 @@ pub(crate) use feature_renewal::{
 };
 pub(crate) use supersession::GenerationRecoveryBaseline;
 pub(crate) use supersession::{
-    completed_predecessor, require_attempt_incoming, unused_predecessor,
+    completed_predecessor, expired_feature_retired, observe_pending_expired_joint,
+    require_attempt_incoming, unused_predecessor,
 };
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -581,6 +582,14 @@ pub(super) fn pending_status(
             &binding,
             at
         )?);
+        if has("feature-renewal")? {
+            value["staged_feature_lifetime"] =
+                match feature_renewal::staged_lifetime_elapsed_at(installation, scope, at) {
+                    Ok(Some(true)) => json!("elapsed"),
+                    Ok(Some(false)) => json!("within_window"),
+                    _ => json!("unverified"),
+                };
+        }
     }
     view.require_unchanged()?;
     Ok(Some(value))
@@ -769,7 +778,10 @@ fn begin_with_plan(
             .readonly_bind_roots
             .insert(features.projection_directory(installation));
     }
-    feature_renewal::retain_helper_roots(installation, &saved, &mut inputs)?;
+    feature_renewal::retain_helper_roots(installation, &saved.model, &mut inputs)?;
+    if let Some(baseline) = baseline {
+        feature_renewal::retain_helper_roots(installation, baseline.model(), &mut inputs)?;
+    }
     inputs
         .writable_bind_roots
         .insert(work(installation, scope).join("transfer"));
@@ -1267,7 +1279,7 @@ fn activation_inputs(
     if let Some(root) = supersession::runtime_root_for_intent(installation, intent)? {
         inputs.readonly_bind_roots.insert(root);
     }
-    feature_renewal::retain_helper_roots(installation, &intent.parent_session, &mut inputs)?;
+    feature_renewal::retain_helper_roots(installation, &intent.parent_session.model, &mut inputs)?;
     feature_renewal::project_inputs(state, installation, intent, inputs)
 }
 fn load_activation_intent(
@@ -1790,6 +1802,18 @@ fn reconcile(
         // mistake the authenticated intermediate state for a foreign resource.
         let binding = generation::load_attempt(installation, intent.sequence, intent.attempt)?;
         feature_renewal::prepare(installation, docker, state, intent, &binding)?;
+        let observed_at = now()?;
+        if optional(installation, &intent.scope().record("activation-intent"))?.is_none()
+            && feature_renewal::staged_lifetime_elapsed_at(
+                installation,
+                intent.scope(),
+                observed_at,
+            )? == Some(true)
+            && supersession::requires_supersession(installation, &binding, observed_at)?
+        {
+            require(allow_new_attempt)?;
+            return supersession::supersede(installation, docker, state, intent, &binding);
+        }
         let raw = read(installation, &intent.scope().record("helper"))?;
         let helper: ComposeReceipt = decode(&raw)?;
         let runtime_parent = feature_renewal::runtime_parent(installation, intent, &helper)?;
