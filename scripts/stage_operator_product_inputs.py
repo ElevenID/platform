@@ -11,7 +11,7 @@ import zipfile
 from pathlib import Path
 
 from verify_installer_provenance import PRODUCER_REPOSITORIES, REPOSITORY
-from verify_stable_installer import ARTIFACT_LIMITS, INVENTORY, verify_release
+from verify_stable_installer import ARTIFACT_LIMITS, INVENTORY, verify_nightly_release, verify_release
 
 
 BUNDLE = "prepared-selfhost-bundle.zip"
@@ -66,6 +66,20 @@ def stage_inputs(directory: Path, output: Path, *, source_sha: str, tag: str, ru
     inventory = verify_release(directory, source_sha=source_sha, tag=tag, run_id=run_id,
                                run_attempt=run_attempt, gh=gh, cosign=cosign,
                                producer_repository=producer_repository)
+    return write_verified_inputs(directory, output, inventory)
+
+
+def stage_nightly_test_inputs(directory: Path, output: Path, *, source_sha: str, tag: str,
+                              run_id: int, run_attempt: int, gh: Path, cosign: Path) -> dict:
+    """Create a fixture receipt for the selected installation-test nightly."""
+    inventory = verify_nightly_release(
+        directory, source_sha=source_sha, tag=tag, run_id=run_id, run_attempt=run_attempt,
+        gh=gh, cosign=cosign,
+    )
+    return write_verified_inputs(directory, output, inventory)
+
+
+def write_verified_inputs(directory: Path, output: Path, inventory: dict) -> dict:
     archive = next(entry for entry in inventory["artifacts"] if entry["name"] == BUNDLE)
     inputs = read_bundle_inputs(directory / BUNDLE, archive)
     with (directory / INVENTORY).open("rb") as stream:

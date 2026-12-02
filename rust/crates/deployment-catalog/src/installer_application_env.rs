@@ -16,6 +16,11 @@ const EXAMPLE: &str = include_str!(concat!(
     env!("OUT_DIR"),
     "/operator-product-inputs/.env.selfhost.production.example"
 ));
+#[cfg(test)]
+pub(crate) fn example_fixture() -> &'static str {
+    EXAMPLE
+}
+
 pub const OPERATOR_EMAIL: &str = "operator@localhost";
 pub const OPTIONAL_INTEGRATION_SECRETS: [&str; 8] = [
     "google_client_id",
@@ -446,7 +451,7 @@ mod tests {
         .unwrap()
     }
     fn compose() -> String {
-        crate::product_test_fixture::text("docker-compose.selfhost.prod.yml")
+        std::fs::read_to_string(crate::installer_compose::compose_fixture_path("docker-compose.yml")).unwrap()
     }
     fn parameters() -> ApplicationParameters {
         ApplicationParameters {
