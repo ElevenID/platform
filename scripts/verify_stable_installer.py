@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
@@ -11,6 +12,9 @@ from verify_installer_provenance import PRODUCER_REPOSITORIES, REPOSITORY, local
 from verify_product_candidate import read_json, require
 
 WORKFLOW = ".github/workflows/cd.yml"
+NIGHTLY_WORKFLOW = ".github/workflows/nightly-release.yml"
+STABLE_TAG = r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+NIGHTLY_TAG = re.compile(STABLE_TAG + r"-nightly\.(20[0-9]{6})\.[1-9][0-9]*")
 INVENTORY = "installer-inventory.json"
 ARTIFACT_LIMITS = {
     "install.sh": 64 * 1024,
@@ -31,14 +35,30 @@ IMAGE = re.compile(r"[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}")
 def verify_release(directory: Path, *, source_sha: str, tag: str, run_id: int,
                    run_attempt: int, gh: Path, cosign: Path,
                    producer_repository: str = REPOSITORY) -> dict:
-    """Return verified inventory data for the exact selected stable release.
+    """Return verified inventory for the exact stable installer release."""
+    require(re.fullmatch(STABLE_TAG, tag) is not None, "an exact stable release tag is required")
+    return _verify(directory, source_sha=source_sha, tag=tag, run_id=run_id,
+                   run_attempt=run_attempt, gh=gh, cosign=cosign,
+                   producer_repository=producer_repository, workflow=WORKFLOW)
 
-    The caller authenticates the verifier binaries and excludes concurrent
-    writers from the private stage until verification and consumption finish.
-    """
+
+def verify_nightly_release(directory: Path, *, source_sha: str, tag: str, run_id: int,
+                           run_attempt: int, gh: Path, cosign: Path,
+                           producer_repository: str = REPOSITORY) -> dict:
+    """Verify the exact installation-test nightly without admitting it as stable."""
+    selected = NIGHTLY_TAG.fullmatch(tag)
+    require(selected is not None, "an exact nightly release tag is required")
+    datetime.strptime(selected.group(1), "%Y%m%d")
+    return _verify(directory, source_sha=source_sha, tag=tag, run_id=run_id,
+                   run_attempt=run_attempt, gh=gh, cosign=cosign,
+                   producer_repository=producer_repository, workflow=NIGHTLY_WORKFLOW)
+
+
+def _verify(directory: Path, *, source_sha: str, tag: str, run_id: int,
+            run_attempt: int, gh: Path, cosign: Path, producer_repository: str,
+            workflow: str) -> dict:
+    """The caller authenticates the tools and excludes concurrent stage writers."""
     require(producer_repository in PRODUCER_REPOSITORIES, "invalid expected installer repository")
-    require(re.fullmatch(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", tag)
-            is not None, "an exact stable release tag is required")
     for value in (run_id, run_attempt):
         require(type(value) is int and 0 < value < 2**53, "invalid producer integer")
     local_file(directory / INVENTORY, private=True, maximum=64 * 1024)
@@ -87,7 +107,7 @@ def verify_release(directory: Path, *, source_sha: str, tag: str, run_id: int,
         local_file(proof, private=True, maximum=SIDECAR_LIMIT)
         local_file(signature, private=True, maximum=SIDECAR_LIMIT)
         verify_subject(directory / name, proof, gh=gh, cosign=cosign, signature_bundle=signature,
-                       workflow=WORKFLOW, source_sha=source_sha, run_id=run_id, run_attempt=run_attempt,
+                       workflow=workflow, source_sha=source_sha, run_id=run_id, run_attempt=run_attempt,
                        producer_repository=producer_repository)
     return inventory
 
