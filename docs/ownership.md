@@ -177,6 +177,12 @@ application fixtures. The same job compiles the operator test targets against
 that pinned fixture checkout and runs the frozen CLI suite. Test fixture paths
 are scoped to test compilation and invocation.
 
+Both Linux architectures replay native verification of the immutable
+application bundle in the standalone signed product test target. The target
+uses the authenticated bundle and receipt and the pinned verification tools.
+The arm64 smoke needs no application source checkout. The amd64 lane still
+uses the pinned checkout for the separate CLI, unit and packager suites.
+
 The operator uses only public-key conversion from Marty Core. The standalone
 lockfile requires public Marty Core and MMF Git sources. It excludes the
 private SSI fork and the ECDSA implementation.
