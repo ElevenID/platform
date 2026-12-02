@@ -176,8 +176,8 @@ pub(super) fn prepare(
     intent: &Intent,
     binding: &GenerationBinding,
 ) -> Result<()> {
-    if let Some((_, staged, _)) = retained(installation, intent.scope())? {
-        return staged.require_current(installation);
+    if retained(installation, intent.scope())?.is_some() {
+        return Ok(());
     }
     // An existing runtime activation is immutable. It must never acquire a
     // later feature selection merely because another clock has become due.
@@ -196,7 +196,6 @@ pub(super) fn prepare(
     else {
         return Ok(());
     };
-    staged.require_current(installation)?;
     require(encode(staged.parent_session())? == encode(&intent.parent_session)?)?;
     let value = JointRenewal {
         schema: "elevenid.installer-joint-feature-renewal/v1".into(),
@@ -221,6 +220,110 @@ pub(super) fn prepare(
 
 pub(super) fn digest(installation: &Path, scope: Attempt) -> Result<Option<String>> {
     Ok(retained(installation, scope)?.map(|(_, _, digest)| digest))
+}
+
+pub(super) fn staged_lifetime_elapsed_at(
+    installation: &Path,
+    scope: Attempt,
+    at: u64,
+) -> Result<Option<bool>> {
+    let Some((joint, staged, _)) = retained(installation, scope)? else {
+        return Ok(None);
+    };
+    let elapsed = staged.lifetime_elapsed_at(installation, at)?;
+    if elapsed && optional(installation, &scope.record("activation-intent"))?.is_none() {
+        let parent = verify_feature_renewal_context(
+            installation,
+            scope.sequence,
+            scope.number,
+            &joint.baseline_binding_sha256,
+        )?;
+        expired_producer_session(installation, &parent, &staged)?;
+    }
+    Ok(Some(elapsed))
+}
+
+pub(super) fn require_expired_joint_session_at(
+    installation: &Path,
+    scope: Attempt,
+    at: u64,
+    expected_digest: &str,
+) -> Result<SavedSession> {
+    let (joint, staged, digest) = retained(installation, scope)?.ok_or(REFUSED)?;
+    require(
+        digest == expected_digest
+            && optional(installation, &scope.record("activation-intent"))?.is_none()
+            && staged.lifetime_elapsed_at(installation, at)?,
+    )?;
+    let context = verify_feature_renewal_context(
+        installation,
+        scope.sequence,
+        scope.number,
+        &joint.baseline_binding_sha256,
+    )?;
+    expired_producer_session(installation, &context, &staged)
+}
+
+pub(super) fn require_retired_feature(
+    installation: &Path,
+    scope: Attempt,
+    sequence: u32,
+    binding_sha256: &str,
+    expected_digest: &str,
+) -> Result<()> {
+    let (joint, _, digest) = retained(installation, scope)?.ok_or(REFUSED)?;
+    require(
+        joint.feature_sequence == sequence
+            && joint.baseline_binding_sha256 == binding_sha256
+            && digest == expected_digest,
+    )
+}
+
+fn expired_producer_session(
+    installation: &Path,
+    parent: &FeatureRenewalContext,
+    staged: &StagedRenewal,
+) -> Result<SavedSession> {
+    let completed = staged.completed_producer_session(installation)?;
+    require_completed_feature_transition(&parent.runtime_parent().receipt, &completed.receipt)?;
+    Ok(completed)
+}
+
+/// Admit the native feature producer's exact post-wait census as an
+/// observation of the pre-activation footprint. The baseline helper and
+/// every serving resource must still have their original identity.
+pub(super) fn require_completed_feature_transition(
+    baseline: &ComposeReceipt,
+    producer: &ComposeReceipt,
+) -> Result<()> {
+    const ROLE: &str = "installer-feature-identities";
+    let before = baseline.resources.as_ref().ok_or(REFUSED)?;
+    let after = producer.resources.as_ref().ok_or(REFUSED)?;
+    let previous = before.containers.get(ROLE).ok_or(REFUSED)?;
+    let completed = after.containers.get(ROLE).ok_or(REFUSED)?;
+    require(
+        baseline.project == producer.project
+            && baseline.engine_id == producer.engine_id
+            && previous.setup
+            && completed.setup
+            && previous.id != completed.id
+            && completed
+                .setup_execution
+                .as_ref()
+                .is_some_and(|execution| execution.completed_without_restart)
+            && producer.status.iter().any(|row| {
+                row["Service"] == ROLE
+                    && row["ID"] == completed.id
+                    && row["State"] == "exited"
+                    && row["ExitCode"] == 0
+            })
+            && before.networks == after.networks
+            && before.volumes == after.volumes
+            && before.containers.keys().eq(after.containers.keys())
+            && before.containers.iter().all(|(role, identity)| {
+                role == ROLE || after.containers.get(role) == Some(identity)
+            }),
+    )
 }
 
 pub(super) fn runtime_parent(
@@ -266,10 +369,10 @@ pub(super) fn project_inputs(
 
 pub(super) fn retain_helper_roots(
     installation: &Path,
-    parent: &SavedSession,
+    model: &Value,
     inputs: &mut ComposeInputs,
 ) -> Result<()> {
-    let service = &parent.model["services"]["installer-feature-identities"];
+    let service = &model["services"]["installer-feature-identities"];
     if service.is_null() || !features::verify_helper_projection_at(installation, service)? {
         return Ok(());
     }

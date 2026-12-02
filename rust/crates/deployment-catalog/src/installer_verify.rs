@@ -436,6 +436,7 @@ fn verify_product_admission(
         &bytes,
         &candidate.product,
         &candidate.product_inventory_bytes,
+        &candidate.operator_inventory_bytes,
     )?;
     verify_admission_signature(
         &candidate.tools,

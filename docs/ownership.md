@@ -175,7 +175,9 @@ immutable v1.1.292 installer, builds the operator using only the seven staged
 inputs, and compares its CLI help to the frozen contract before checking out
 application fixtures. The same job compiles the operator test targets against
 that pinned fixture checkout and runs the frozen CLI suite. Test fixture paths
-are scoped to test compilation and invocation.
+are scoped to test compilation and invocation. Feature-profile bounds tests
+read both generation Compose overlays from the same signed inputs embedded
+in the operator. The other test-only files still come from the pinned checkout.
 
 Both Linux architectures replay native verification of the immutable
 application bundle in the standalone signed product test target. The target
@@ -274,8 +276,11 @@ private executable copy of the candidate. Pass the nine
 `verify-platform-operator` arguments in the same order, followed by the
 independently selected platform operator inventory SHA-256 and optional
 `--yes`. The same input form works with staged workflow artifacts and with
-the exact artifact bytes acquired from the immutable candidate release. The
-observer must capture the acquisition phase independently of this command.
+the exact artifact bytes acquired from the immutable candidate release.
+For a dual-architecture candidate, keep both signed binaries and their sidecars
+in the acquisition directory. The native installer reads the inventory version
+after authenticating it and executes only the amd64 binary. The observer
+captures the acquisition phase independently of this command.
 
 The candidate command authenticates the exact platform build and immutable
 application inventory and checks that the running binary matches the signed

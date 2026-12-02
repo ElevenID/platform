@@ -605,12 +605,19 @@ def test_actual_bootstrap_certificate_policy_rejects_mismatch(field, value, repo
     ("application", 1, "installer-admission.json", "Application admission differs"),
     ("application", 1, "installer-inventory.json", "Application inventory differs"),
     ("application", 1, "marty-deploy-linux-amd64", "Platform operator differs"),
-    ("application", 2, None, None),
+    ("application", 1, "unknown-receipt-schema", "Unsupported authenticated application product receipt"),
+    ("application", 1, "wrong-admission-schema", "Application admission does not match"),
+    ("application", 1, "wrong-platform-digest", "Application admission does not match"),
+    ("application", 1, "missing-platform-digest", "Application admission does not match"),
     ("marty-ui", 2, None, None),
+    ("application", 2, None, None),
     ("application", 2, "marty-deploy-linux-arm64", "Platform arm64 operator differs"),
     ("application", 2, "mixed-schema", "Invalid selected platform operator inventory"),
+    ("application", 2, "wrong-platform-digest", "Application admission does not match"),
+    ("application", 2, "missing-platform-digest", "Application admission does not match"),
 ])
-def test_platform_release_executes_only_the_bound_operator(tmp_path, repo, version, change, refusal):
+@pytest.mark.parametrize("independent", [False, True])
+def test_platform_release_executes_only_the_bound_operator(tmp_path, repo, version, change, refusal, independent):
     fixtures = tmp_path / "fixtures"
     fixtures.mkdir()
     stage = tmp_path / "stage"
@@ -629,20 +636,17 @@ def test_platform_release_executes_only_the_bound_operator(tmp_path, repo, versi
 
     product_source, platform_source = "a" * 40, "b" * 40
     product_signer = f"ElevenID/{repo}"
+    inventory_name = "operator-product-inventory.json" if independent else "installer-inventory.json"
+    admission_stem = "operator-product-admission" if independent else "installer-admission"
+    admission_name = admission_stem + ".json"
+    admission_schema = f"elevenid.{admission_stem}/v1"
     product_inventory, product_inventory_sha = asset(
-        f"{product_base}/{product_tag}", "installer-inventory.json", {"source_sha": product_source}
-    )
-    product_admission, product_admission_sha = asset(
-        f"{product_base}/installer-admission-{product_tag}", "installer-admission.json",
-        dict(schema="elevenid.installer-admission/v1", repository=product_signer,
-             release_tag=product_tag, source_sha=product_source, status="accepted",
-             platform="linux/amd64", inventory_sha256=product_inventory_sha,
-             build_run_id=21, build_run_attempt=2, promotion_source_sha="c" * 40,
-             promotion_run_id=22, promotion_run_attempt=1),
+        f"{product_base}/{product_tag}", inventory_name, {"source_sha": product_source}
     )
     receipt, receipt_sha = asset(
         f"{platform_base}/{platform_tag}", "operator-product-inputs.json",
-        dict(schema="elevenid.operator-product-inputs/v1", producer_repository=product_signer,
+        dict(schema="unknown" if change == "unknown-receipt-schema" else
+             f"elevenid.operator-product-inputs/v{2 if independent else 1}", producer_repository=product_signer,
              release_tag=product_tag, source_sha=product_source, inventory_sha256=product_inventory_sha,
              build_run_id=21, build_run_attempt=2),
     )
@@ -656,7 +660,7 @@ def test_platform_release_executes_only_the_bound_operator(tmp_path, repo, versi
                   build_run_attempt=1, product_inputs_sha256=receipt_sha)
     amd64 = dict(name=operator, size=len(operator_bytes), sha256=operator_sha)
     peer = "marty-deploy-linux-arm64"
-    paths = [product_inventory, product_admission, receipt, operator_path]
+    paths = [product_inventory, receipt, operator_path]
     if version == 1:
         record.update(platform="linux/amd64", operator=amd64)
     else:
@@ -670,13 +674,32 @@ def test_platform_release_executes_only_the_bound_operator(tmp_path, repo, versi
     inventory, inventory_sha = asset(
         f"{platform_base}/{platform_tag}", "platform-operator-inventory.json", record,
     )
+    pairing = {"platform": "linux/amd64"}
+    if independent:
+        pairing = {}
+        if change != "missing-platform-digest":
+            pairing["platform_operator_inventory_sha256"] = (
+                "f" * 64 if change == "wrong-platform-digest" else inventory_sha
+            )
+    product_admission, product_admission_sha = asset(
+        f"{product_base}/{admission_stem}-{product_tag}", admission_name,
+        dict(schema="unknown" if change == "wrong-admission-schema" else admission_schema,
+             repository=product_signer, release_tag=product_tag, source_sha=product_source,
+             status="accepted", inventory_sha256=product_inventory_sha, **pairing,
+             build_run_id=21, build_run_attempt=2, promotion_source_sha="c" * 40,
+             promotion_run_id=22, promotion_run_attempt=1),
+    )
     asset(f"{platform_base}/installer-admission-{platform_tag}", "platform-installer-admission.json",
           dict(schema="elevenid.platform-installer-admission/v1", repository="ElevenID/platform",
                platform="linux/amd64", status="accepted", operator_inventory_sha256=inventory_sha,
                product_admission_sha256=product_admission_sha, promotion_source_sha="d" * 40,
                promotion_run_id=12, promotion_run_attempt=3))
-    if change and change != "mixed-schema":
-        changed = {path.name: path for path in [*paths, inventory]}[change]
+    if change in ("wrong-platform-digest", "missing-platform-digest") and not independent:
+        refusal = None
+    if change and change not in ("unknown-receipt-schema", "wrong-admission-schema", "mixed-schema",
+                                 "wrong-platform-digest", "missing-platform-digest"):
+        change = {"installer-inventory.json": inventory_name, "installer-admission.json": admission_name}.get(change, change)
+        changed = {path.name: path for path in [*paths, product_admission, inventory]}[change]
         changed.write_bytes(changed.read_bytes() + b"\n")
 
     source = SCRIPT.read_text().split("    run_field() {", 1)[1]
@@ -708,8 +731,8 @@ verify() {{ printf '%s %s %s %s %s\\n' "${{1##*/}}" "$2" "$3" "$4" "$5:$6"; }}
     expected = [
         f"platform-installer-admission.json installer-promote.yml {'d' * 40} 12 3:ElevenID/platform",
         f"platform-operator-inventory.json operator-release.yml {platform_source} 11 1:ElevenID/platform",
-        f"installer-admission.json installer-promote.yml {'c' * 40} 22 1:{product_signer}",
-        f"installer-inventory.json cd.yml {product_source} 21 2:{product_signer}",
+        f"{admission_name} installer-promote.yml {'c' * 40} 22 1:{product_signer}",
+        f"{inventory_name} cd.yml {product_source} 21 2:{product_signer}",
         f"{operator} operator-release.yml {platform_source} 11 1:ElevenID/platform",
     ]
     if version == 2:

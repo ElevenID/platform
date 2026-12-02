@@ -2,7 +2,10 @@
 //! The fixture uses the actual typed selection, fixed bundle layers and binding
 //! methods. Its evidence bytes are deliberately inert and grant no authority.
 use super::*;
-use crate::{installer_application, installer_features as features};
+use crate::{
+    installer_application, installer_features as features,
+    installer_generation_maintenance::PlanSource,
+};
 use std::os::unix::fs::PermissionsExt;
 
 fn private(path: &Path) -> BoundFile {
@@ -22,13 +25,7 @@ fn evidence(inputs: &mut ComposeInputs, name: &str) {
 fn layer(bundle: &Path, name: &str) -> BoundFile {
     let path = bundle.join(name);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    // The prepared bundle renames the production source to docker-compose.yml.
-    let source_name = if name == "docker-compose.yml" {
-        "docker-compose.selfhost.prod.yml"
-    } else {
-        name
-    };
-    let source = Path::new(env!("MARTY_OPERATOR_TEST_PRODUCT_REPO")).join(source_name);
+    let source = compose_fixture_path(name);
     fs::copy(&source, &path)
         .unwrap_or_else(|error| panic!("fixture layer {}: {error}", source.display()));
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
@@ -113,15 +110,18 @@ fn complete_profile(installation: &Path, cloudflare: bool, renewed: bool) -> Com
             ));
         }
     }
-    let base_layer = if cloudflare {
-        "compose.generation-managed.yml"
+    let generation = if cloudflare {
+        PlanSource::Managed
     } else {
-        "compose.generation.yml"
+        PlanSource::Public
     };
-    inputs.files.push(layer(
-        &bundle,
-        &format!("deploy-config/compose/selfhost-installer/{base_layer}"),
-    ));
+    let (name, bytes) = generation.layer();
+    let generation_path = bundle.join(name);
+    fs::write(&generation_path, bytes).unwrap();
+    fs::set_permissions(&generation_path, fs::Permissions::from_mode(0o644)).unwrap();
+    inputs
+        .files
+        .push(installer_application::bundle_bound(&bundle, name).unwrap());
     let identity_layer = layer(
         &bundle,
         &format!(

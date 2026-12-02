@@ -83,13 +83,16 @@ pub(crate) fn fixture() -> (PublicIngressPlan, BTreeMap<String, Vec<u8>>) {
     (plan, initial)
 }
 pub(crate) fn current(plan: &PublicIngressPlan) -> BTreeMap<String, Vec<u8>> {
+    // Windows checkouts can rewrite the embedded PEM. These fixtures model
+    // the canonical LF input that the generation producer writes.
+    let leaf = LEAF.replace("\r\n", "\n").into_bytes();
     let mut files = crate::installer_renewal_bootstrap::current_inputs()
         .into_iter()
         .map(|name| {
             let bytes = if name.ends_with("_token") {
                 format!("old-private-fixture-token-{name}").into_bytes()
             } else {
-                LEAF.as_bytes().to_vec()
+                leaf.clone()
             };
             (name, bytes)
         })
