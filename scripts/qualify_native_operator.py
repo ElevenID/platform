@@ -118,7 +118,17 @@ def qualify(args: argparse.Namespace) -> str:
             if not (product / "deploy-config/catalog/services.json").is_file():
                 raise ValueError("operator test fixtures require a product root with its service catalog")
             env["MARTY_OPERATOR_TEST_PRODUCT_REPO"] = str(product)
-            subprocess.run([*cargo, "test", *build_options, "--no-run"], cwd=ROOT, env=env, check=True)
+            recovery_build = Path(scratch) / "recovery-test-artifacts.json"
+            with recovery_build.open("x", encoding="utf-8") as records:
+                subprocess.run(
+                    [*cargo, "test", *build_options, "--no-run", "--message-format=json"],
+                    cwd=ROOT, env=env, stdout=records, check=True,
+                )
+            subprocess.run(
+                ["bash", str(ROOT / "scripts/ci/qualify-installer-recovery-fixtures.sh"),
+                 str(recovery_build), str(target)],
+                cwd=ROOT, env={**env, "RUNNER_TEMP": scratch}, check=True,
+            )
             subprocess.run([*cargo, "test", *build_options, "--test", "frozen_cli"], cwd=ROOT, env=env, check=True)
             subprocess.run([*cargo, "test", *build_options, "--lib", "installer_verify::"],
                            cwd=ROOT, env=env, check=True)
