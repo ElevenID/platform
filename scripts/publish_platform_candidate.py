@@ -126,7 +126,7 @@ class Candidate:
         return body if self.inventory_version == 1 else body + "\nOperator inventory version: 2"
 
 
-def candidate_artifact(client, candidate: Candidate) -> int:
+def candidate_artifact_metadata(client, candidate: Candidate) -> dict:
     candidate.validate()
     run_path = f"{REPO}/actions/runs/{candidate.run}"
     run = client.request(f"{run_path}/attempts/{candidate.attempt}")
@@ -147,7 +147,11 @@ def candidate_artifact(client, candidate: Candidate) -> int:
             and origin.get("id") == candidate.run and origin.get("head_sha") == candidate.source
             and origin.get("repository_id") == REPOSITORY_ID and origin.get("head_repository_id") == REPOSITORY_ID
             and origin.get("head_branch") == "main", "candidate artifact invocation differs")
-    return artifact["id"]
+    return artifact
+
+
+def candidate_artifact(client, candidate: Candidate) -> int:
+    return candidate_artifact_metadata(client, candidate)["id"]
 
 
 def digest(path: Path) -> str:
@@ -271,17 +275,21 @@ def publish(client, directory, candidate, expected):
     return release_id
 
 
+def anonymous_download(url, output, maximum, home, run=subprocess.run):
+    run(["curl", "--disable", "--fail", "--silent", "--show-error", "--location",
+         "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "5",
+         "--connect-timeout", "20", "--max-time", "180", "--max-filesize", str(maximum),
+         "--output", str(output), url],
+        env={"PATH": "/usr/bin:/bin", "HOME": str(home)}, check=True)
+
+
 def verify_public_assets(candidate, expected, directory, run=subprocess.run):
     """Read the exact immutable asset URLs using anonymous HTTPS."""
     with tempfile.TemporaryDirectory(prefix="anonymous-", dir=directory) as scratch:
         for name, (size, sha) in expected.items():
             output = Path(scratch) / name
             url = f"https://github.com/{REPOSITORY}/releases/download/{candidate.tag}/{name}"
-            run(["curl", "--disable", "--fail", "--silent", "--show-error", "--location",
-                 "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "5",
-                 "--connect-timeout", "20", "--max-time", "180", "--max-filesize", str(size),
-                 "--output", str(output), url],
-                env={"PATH": "/usr/bin:/bin", "HOME": scratch}, check=True)
+            anonymous_download(url, output, size, scratch, run=run)
             require(output.stat().st_size == size and f"sha256:{digest(output)}" == sha,
                     "anonymous candidate asset differs from the signed archive")
 
