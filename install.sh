@@ -355,26 +355,50 @@ main() (
         verify "$promotion" installer-promote.yml "$promotion_source" "$promotion_run" "$promotion_attempt" "$platform_repo"
 
         signed_download "$platform_base/$platform_version/platform-operator-inventory.json" "$operator_inventory" 16384
-        [ "$(digest "$operator_inventory")" = "$("$jq" -er '.operator_inventory_sha256' "$promotion")" ] ||
+        operator_inventory_sha=$("$jq" -er '.operator_inventory_sha256' "$promotion")
+        [ "$(digest "$operator_inventory")" = "$operator_inventory_sha" ] ||
             fail 'Platform inventory differs from its admission'
         "$jq" -e --arg tag "$platform_version" --arg asset "$operator_asset" '
-            .schema == "elevenid.platform-operator-inventory/v1" and .repository == "ElevenID/platform"
-            and .platform == "linux/amd64" and .release_tag == $tag and .operator.name == $asset
-            and (.operator.size | type == "number" and . > 0 and . <= 536870912 and floor == .)
-            and (.operator.sha256 | test("^[0-9a-f]{64}$"))
+            def valid_operator($name):
+                keys == ["name", "sha256", "size"] and .name == $name
+                and (.size | type == "number" and . > 0 and . <= 536870912 and floor == .)
+                and (.sha256 | test("^[0-9a-f]{64}$"));
+            .repository == "ElevenID/platform" and .release_tag == $tag
             and (.product_inputs_sha256 | test("^[0-9a-f]{64}$"))
+            and (if .schema == "elevenid.platform-operator-inventory/v1" then
+                .platform == "linux/amd64" and (.operator | valid_operator($asset))
+            elif .schema == "elevenid.platform-operator-inventory/v2" then
+                keys == ["build_run_attempt", "build_run_id", "operators", "product_inputs_sha256",
+                         "release_tag", "repository", "schema", "source_sha"]
+                and (.operators | keys == ["linux/amd64", "linux/arm64"])
+                and (.operators["linux/amd64"] | valid_operator($asset))
+                and (.operators["linux/arm64"] | valid_operator("marty-deploy-linux-arm64"))
+            else false end)
         ' "$operator_inventory" >/dev/null || fail 'Invalid selected platform operator inventory'
         platform_source=$("$jq" -er '.source_sha | select(test("^[0-9a-f]{40}$"))' "$operator_inventory")
         platform_run=$(run_field "$operator_inventory" build_run_id)
         platform_attempt=$(run_field "$operator_inventory" build_run_attempt)
         verify "$operator_inventory" operator-release.yml "$platform_source" "$platform_run" "$platform_attempt" "$platform_repo"
+        operator_schema=$("$jq" -er '.schema' "$operator_inventory")
 
         inputs_sha=$("$jq" -er '.product_inputs_sha256' "$operator_inventory")
         fetch "$platform_base/$platform_version/operator-product-inputs.json" "$product_inputs" 65536
         [ "$(digest "$product_inputs")" = "$inputs_sha" ] || fail 'Application input receipt differs from signed platform selection'
+        case "$("$jq" -er '.schema' "$product_inputs")" in
+            elevenid.operator-product-inputs/v1)
+                product_admission_name=installer-admission
+                product_inventory_name=installer-inventory
+                product_admission_schema=elevenid.installer-admission/v1
+                ;;
+            elevenid.operator-product-inputs/v2)
+                product_admission_name=operator-product-admission
+                product_inventory_name=operator-product-inventory
+                product_admission_schema=elevenid.operator-product-admission/v1
+                ;;
+            *) fail 'Unsupported authenticated application product receipt' ;;
+        esac
         product_repo=$("$jq" -er '
-            select(.schema == "elevenid.operator-product-inputs/v1") | .producer_repository
-            | select(. == "ElevenID/marty-ui" or . == "ElevenID/application")
+            .producer_repository | select(. == "ElevenID/marty-ui" or . == "ElevenID/application")
         ' "$product_inputs")
         product_tag=$("$jq" -er '.release_tag | select(length <= 160 and test("\\Av(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\z"))' "$product_inputs")
         product_source=$("$jq" -er '.source_sha | select(test("^[0-9a-f]{40}$"))' "$product_inputs")
@@ -382,32 +406,55 @@ main() (
         product_attempt=$(run_field "$product_inputs" build_run_attempt)
         product_inventory_sha=$("$jq" -er '.inventory_sha256 | select(test("^[0-9a-f]{64}$"))' "$product_inputs")
         product_base="https://github.com/$product_repo/releases/download"
-        product_admission="$stage/installer-admission.json"
-        product_inventory="$stage/installer-inventory.json"
-        signed_download "$product_base/installer-admission-$product_tag/installer-admission.json" "$product_admission" 65536
+        product_admission="$stage/$product_admission_name.json"
+        product_inventory="$stage/$product_inventory_name.json"
+        signed_download "$product_base/$product_admission_name-$product_tag/$product_admission_name.json" "$product_admission" 65536
         [ "$(digest "$product_admission")" = "$("$jq" -er '.product_admission_sha256' "$promotion")" ] ||
             fail 'Application admission differs from the signed platform pairing'
         "$jq" -e --arg repository "$product_repo" --arg tag "$product_tag" --arg source "$product_source" \
-            --arg sha "$product_inventory_sha" --argjson run "$product_run" --argjson attempt "$product_attempt" '
-            .schema == "elevenid.installer-admission/v1" and .repository == $repository
+            --arg sha "$product_inventory_sha" --argjson run "$product_run" --argjson attempt "$product_attempt" \
+            --arg schema "$product_admission_schema" --arg operator_inventory_sha "$operator_inventory_sha" '
+            .schema == $schema and .repository == $repository
             and .release_tag == $tag and .source_sha == $source and .status == "accepted"
-            and .platform == "linux/amd64" and .inventory_sha256 == $sha
+            and (if $schema == "elevenid.installer-admission/v1" then .platform == "linux/amd64"
+                 else .platform_operator_inventory_sha256 == $operator_inventory_sha end)
+            and .inventory_sha256 == $sha
             and .build_run_id == $run and .build_run_attempt == $attempt
         ' "$product_admission" >/dev/null || fail 'Application admission does not match the selected product'
         product_promotion=$("$jq" -er '.promotion_source_sha | select(test("^[0-9a-f]{40}$"))' "$product_admission")
         product_promotion_run=$(run_field "$product_admission" promotion_run_id)
         product_promotion_attempt=$(run_field "$product_admission" promotion_run_attempt)
         verify "$product_admission" installer-promote.yml "$product_promotion" "$product_promotion_run" "$product_promotion_attempt" "$product_repo"
-        signed_download "$product_base/$product_tag/installer-inventory.json" "$product_inventory" 65536
+        if [ "$product_admission_schema" = elevenid.operator-product-admission/v1 ]; then
+            "$jq" -ne --slurpfile product "$product_admission" --slurpfile platform "$promotion" '
+                ($product | length == 1) and ($platform | length == 1)
+                and ($product[0].acceptance | type == "object")
+                and $product[0].acceptance == $platform[0].acceptance
+            ' >/dev/null || fail 'Platform admission does not match the application installed report references'
+        fi
+        signed_download "$product_base/$product_tag/$product_inventory_name.json" "$product_inventory" 65536
         [ "$(digest "$product_inventory")" = "$product_inventory_sha" ] || fail 'Application inventory differs from its signed selection'
         verify "$product_inventory" cd.yml "$product_source" "$product_run" "$product_attempt" "$product_repo"
 
         signed_download "$platform_base/$platform_version/$operator_asset" "$stage/$operator_asset" 536870912
-        operator_sha=$("$jq" -er '.operator.sha256' "$operator_inventory")
+        operator_record=$("$jq" -cer 'if .schema == "elevenid.platform-operator-inventory/v1"
+                              then .operator else .operators["linux/amd64"] end' "$operator_inventory")
+        operator_sha=$(printf '%s\n' "$operator_record" | "$jq" -er '.sha256')
+        operator_size=$(printf '%s\n' "$operator_record" | "$jq" -er '.size')
         [ "$(digest "$stage/$operator_asset")" = "$operator_sha" ] &&
-            [ "$(wc -c < "$stage/$operator_asset")" = "$("$jq" -er '.operator.size' "$operator_inventory")" ] ||
+            [ "$(wc -c < "$stage/$operator_asset")" = "$operator_size" ] ||
             fail 'Platform operator differs from its admitted inventory'
         verify "$stage/$operator_asset" operator-release.yml "$platform_source" "$platform_run" "$platform_attempt" "$platform_repo"
+        if [ "$operator_schema" = elevenid.platform-operator-inventory/v2 ]; then
+            peer=marty-deploy-linux-arm64
+            signed_download "$platform_base/$platform_version/$peer" "$stage/$peer" 536870912
+            peer_sha=$("$jq" -er '.operators["linux/arm64"].sha256' "$operator_inventory")
+            peer_size=$("$jq" -er '.operators["linux/arm64"].size' "$operator_inventory")
+            [ "$(digest "$stage/$peer")" = "$peer_sha" ] &&
+                [ "$(wc -c < "$stage/$peer")" = "$peer_size" ] ||
+                fail 'Platform arm64 operator differs from its admitted inventory'
+            verify "$stage/$peer" operator-release.yml "$platform_source" "$platform_run" "$platform_attempt" "$platform_repo"
+        fi
         cp -- "$stage/$operator_asset" "$stage/marty-deploy"
         [ "$(digest "$stage/marty-deploy")" = "$operator_sha" ] || fail 'Executable copy differs from verified platform operator'
         chmod 700 "$stage/marty-deploy"
