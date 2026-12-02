@@ -615,6 +615,8 @@ def test_actual_bootstrap_certificate_policy_rejects_mismatch(field, value, repo
     ("application", 2, "mixed-schema", "Invalid selected platform operator inventory"),
     ("application", 2, "wrong-platform-digest", "Application admission does not match"),
     ("application", 2, "missing-platform-digest", "Application admission does not match"),
+    ("application", 2, "wrong-report-attempt", "does not match the application installed report"),
+    ("application", 2, "missing-report-reference", "does not match the application installed report"),
 ])
 @pytest.mark.parametrize("independent", [False, True])
 def test_platform_release_executes_only_the_bound_operator(tmp_path, repo, version, change, refusal, independent):
@@ -674,9 +676,11 @@ def test_platform_release_executes_only_the_bound_operator(tmp_path, repo, versi
     inventory, inventory_sha = asset(
         f"{platform_base}/{platform_tag}", "platform-operator-inventory.json", record,
     )
+    report_references = {"staged": dict(sha256="6" * 64, run_id=30, run_attempt=1),
+                         "published": dict(sha256="7" * 64, run_id=31, run_attempt=2)}
     pairing = {"platform": "linux/amd64"}
     if independent:
-        pairing = {}
+        pairing = {"acceptance": report_references}
         if change != "missing-platform-digest":
             pairing["platform_operator_inventory_sha256"] = (
                 "f" * 64 if change == "wrong-platform-digest" else inventory_sha
@@ -689,15 +693,21 @@ def test_platform_release_executes_only_the_bound_operator(tmp_path, repo, versi
              build_run_id=21, build_run_attempt=2, promotion_source_sha="c" * 40,
              promotion_run_id=22, promotion_run_attempt=1),
     )
+    platform_reports = {phase: value.copy() for phase, value in report_references.items()}
+    if change == "wrong-report-attempt":
+        platform_reports["published"]["run_attempt"] = 3
+    if change == "missing-report-reference":
+        del platform_reports["published"]
     asset(f"{platform_base}/installer-admission-{platform_tag}", "platform-installer-admission.json",
           dict(schema="elevenid.platform-installer-admission/v1", repository="ElevenID/platform",
                platform="linux/amd64", status="accepted", operator_inventory_sha256=inventory_sha,
                product_admission_sha256=product_admission_sha, promotion_source_sha="d" * 40,
-               promotion_run_id=12, promotion_run_attempt=3))
-    if change in ("wrong-platform-digest", "missing-platform-digest") and not independent:
+               promotion_run_id=12, promotion_run_attempt=3, acceptance=platform_reports))
+    report_faults = ("wrong-report-attempt", "missing-report-reference")
+    if change in ("wrong-platform-digest", "missing-platform-digest", *report_faults) and not independent:
         refusal = None
     if change and change not in ("unknown-receipt-schema", "wrong-admission-schema", "mixed-schema",
-                                 "wrong-platform-digest", "missing-platform-digest"):
+                                 "wrong-platform-digest", "missing-platform-digest", *report_faults):
         change = {"installer-inventory.json": inventory_name, "installer-admission.json": admission_name}.get(change, change)
         changed = {path.name: path for path in [*paths, product_admission, inventory]}[change]
         changed.write_bytes(changed.read_bytes() + b"\n")
