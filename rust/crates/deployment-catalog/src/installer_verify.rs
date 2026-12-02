@@ -566,6 +566,32 @@ impl VerificationTools {
         )
     }
 
+    pub(crate) fn verify_application_asset(
+        &self,
+        subject: &Path,
+        repository: &str,
+        workflow: &str,
+        source: &str,
+        run: u64,
+        attempt: u64,
+    ) -> Result<String> {
+        let repository = match repository {
+            REPOSITORY => REPOSITORY,
+            APPLICATION_REPOSITORY => APPLICATION_REPOSITORY,
+            _ => return Err("unsupported application asset repository".into()),
+        };
+        self.check_tools()?;
+        self.verify_with_producer(
+            subject,
+            repository,
+            workflow,
+            source,
+            run,
+            attempt,
+            crate::installer_runtime::run_installer_verifier,
+        )
+    }
+
     // The private invocation seam lets tests exercise the real file/cache and
     // certificate checks without executing an unpinned verifier. The public
     // entry above always checks the tools and uses the fixed bounded runner.
@@ -602,7 +628,9 @@ impl VerificationTools {
             || (repository == APPLICATION_REPOSITORY
                 && matches!(
                     workflow,
-                    APPLICATION_STABLE_WORKFLOW | release::PROMOTION_WORKFLOW
+                    APPLICATION_STABLE_WORKFLOW
+                        | release::APPLICATION_NIGHTLY_WORKFLOW
+                        | release::PROMOTION_WORKFLOW
                 ))
             || (repository == PLATFORM_REPOSITORY
                 && matches!(
@@ -853,23 +881,29 @@ mod tests {
     }
 
     #[test]
-    fn renamed_application_only_authorizes_its_stable_product_and_promotion_roles() {
+    fn renamed_application_only_authorizes_its_release_and_promotion_roles() {
         let (_directory, subject, tools) = fixture();
-        let application = certificate()
-            .replace(REPOSITORY, APPLICATION_REPOSITORY)
-            .replace(WORKFLOW, APPLICATION_STABLE_WORKFLOW);
-        tools
-            .verify_with_producer(
-                &subject,
-                APPLICATION_REPOSITORY,
-                APPLICATION_STABLE_WORKFLOW,
-                SOURCE,
-                42,
-                2,
-                |_, _, _| Ok(application.clone()),
-            )
-            .unwrap();
-        for workflow in [PLATFORM_OPERATOR_WORKFLOW, WORKFLOW] {
+        for workflow in [
+            APPLICATION_STABLE_WORKFLOW,
+            release::APPLICATION_NIGHTLY_WORKFLOW,
+            release::PROMOTION_WORKFLOW,
+        ] {
+            let application = certificate()
+                .replace(REPOSITORY, APPLICATION_REPOSITORY)
+                .replace(WORKFLOW, workflow);
+            tools
+                .verify_with_producer(
+                    &subject,
+                    APPLICATION_REPOSITORY,
+                    workflow,
+                    SOURCE,
+                    42,
+                    2,
+                    |_, _, _| Ok(application.clone()),
+                )
+                .unwrap();
+        }
+        for workflow in [PLATFORM_OPERATOR_WORKFLOW, release::ACCEPTANCE_WORKFLOW] {
             assert!(tools
                 .verify_with_producer(
                     &subject,
@@ -878,7 +912,7 @@ mod tests {
                     SOURCE,
                     42,
                     2,
-                    |_, _, _| panic!("workflow is outside the stable product scope"),
+                    |_, _, _| panic!("workflow is outside the release or promotion scope"),
                 )
                 .is_err());
         }

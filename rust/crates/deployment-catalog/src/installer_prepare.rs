@@ -62,8 +62,9 @@ async fn fetch_verified_payloads(
         "prepared-selfhost-bundle.zip",
     ] {
         let path = fetch_payload(fetcher, download_dir, inventory, name).await?;
-        let hash = tools.verify(
+        let hash = tools.verify_application_asset(
             &path,
+            &inventory.repository,
             workflow,
             source,
             inventory.build_run_id,
@@ -277,8 +278,9 @@ pub async fn prepare_release(
     if admission.source_sha != expected_source || admission.release_tag != expected_version {
         return Err("release differs from running operator build".into());
     }
-    let admission_digest = tools.verify(
+    let admission_digest = tools.verify_application_asset(
         admission_path,
+        &admission.repository,
         release::PROMOTION_WORKFLOW,
         &admission.promotion_source_sha,
         admission.promotion_run_id,
@@ -294,8 +296,9 @@ pub async fn prepare_release(
             .map_err(|_| "host clock invalid")?
             .as_secs();
         let channel = release::bind_channel(&bytes, &admission_bytes, name, now)?;
-        let channel_digest = tools.verify(
+        let channel_digest = tools.verify_application_asset(
             path,
+            &channel.repository,
             release::PROMOTION_WORKFLOW,
             &channel.promotion_source_sha,
             channel.promotion_run_id,
@@ -309,7 +312,7 @@ pub async fn prepare_release(
         (None, None)
     };
 
-    let fetcher = GitHubReleaseFetcher::new()?;
+    let fetcher = GitHubReleaseFetcher::for_product(&admission.repository)?;
     let inventory_path = download_dir.join("installer-inventory.json");
     fetcher
         .fetch_record(
@@ -326,8 +329,9 @@ pub async fn prepare_release(
     )
     .await?;
     let workflow = release::build_workflow(expected_version)?;
-    let inventory_digest = tools.verify(
+    let inventory_digest = tools.verify_application_asset(
         &inventory_path,
+        &admission.repository,
         workflow,
         expected_source,
         admission.build_run_id,

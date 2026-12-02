@@ -538,8 +538,9 @@ fn install_inner(args: &[String], build_identity: &str, mode: InstallMode) -> Re
         if record.source_sha != source
             || record.release_tag != version
             || record.operator_sha256 != operator_sha
-            || tools.verify(
+            || tools.verify_application_asset(
                 &o.admission,
+                &record.repository,
                 release::PROMOTION_WORKFLOW,
                 &record.promotion_source_sha,
                 record.promotion_run_id,

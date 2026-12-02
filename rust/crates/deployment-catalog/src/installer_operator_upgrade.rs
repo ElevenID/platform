@@ -635,10 +635,11 @@ fn authenticate(
             )? == *expected,
         )?;
         let admission = release::parse_admission(&admission_bytes)?;
-        let inventory = release::parse_inventory(&inventory_bytes)?;
+        let inventory = release::parse_inventory_for(&inventory_bytes, &admission.repository)?;
         require(
-            tools.verify(
+            tools.verify_application_asset(
                 &admission_path,
+                &admission.repository,
                 release::PROMOTION_WORKFLOW,
                 &admission.promotion_source_sha,
                 admission.promotion_run_id,
@@ -646,8 +647,9 @@ fn authenticate(
             )? == expected.admission_sha256,
         )?;
         require(
-            tools.verify(
+            tools.verify_application_asset(
                 &inventory_path,
+                &admission.repository,
                 release::build_workflow(&expected.release_tag)?,
                 &expected.source_sha,
                 inventory.build_run_id,

@@ -16,6 +16,7 @@ pub type Result<T> = std::result::Result<T, String>;
 pub const REPOSITORY: &str = "ElevenID/marty-ui";
 pub(crate) const APPLICATION_REPOSITORY: &str = "ElevenID/application";
 pub(crate) const APPLICATION_STABLE_WORKFLOW: &str = ".github/workflows/cd.yml";
+pub(crate) const APPLICATION_NIGHTLY_WORKFLOW: &str = ".github/workflows/nightly-release.yml";
 pub(crate) const PLATFORM_REPOSITORY: &str = "ElevenID/platform";
 pub(crate) const PLATFORM_OPERATOR_WORKFLOW: &str = ".github/workflows/operator-release.yml";
 pub const REF: &str = "refs/heads/main";
@@ -65,7 +66,7 @@ pub fn release_tier(tag: &str) -> Result<&'static str> {
 }
 pub fn build_workflow(tag: &str) -> Result<&'static str> {
     Ok(if release_tier(tag)? == "nightly" {
-        ".github/workflows/nightly-release.yml"
+        APPLICATION_NIGHTLY_WORKFLOW
     } else {
         APPLICATION_STABLE_WORKFLOW
     })
@@ -677,7 +678,7 @@ pub(crate) fn parse_platform_product_inventory(bytes: &[u8]) -> Result<Inventory
     }
 }
 
-fn parse_inventory_for(bytes: &[u8], repository: &str) -> Result<Inventory> {
+pub(crate) fn parse_inventory_for(bytes: &[u8], repository: &str) -> Result<Inventory> {
     let inv: Inventory = typed(decode(bytes, MAX_RECORD)?)?;
     require(
         inv.schema == "elevenid.installer-inventory/v1"
@@ -785,14 +786,10 @@ pub(crate) fn bind_operator_product(
 }
 
 pub fn parse_admission(bytes: &[u8]) -> Result<Admission> {
-    parse_admission_for(bytes, REPOSITORY)
-}
-
-fn parse_admission_for(bytes: &[u8], repository: &str) -> Result<Admission> {
     let a: Admission = typed(decode(bytes, MAX_RECORD)?)?;
     require(
         a.schema == "elevenid.installer-admission/v1"
-            && a.repository == repository
+            && matches!(a.repository.as_str(), REPOSITORY | APPLICATION_REPOSITORY)
             && a.platform == "linux/amd64"
             && a.status == "accepted",
         "admission identity differs",
@@ -814,6 +811,17 @@ fn parse_admission_for(bytes: &[u8], repository: &str) -> Result<Admission> {
     validate_acceptance(&a.acceptance)?;
     Ok(a)
 }
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_admission_for(bytes: &[u8], repository: &str) -> Result<Admission> {
+    let admission = parse_admission(bytes)?;
+    require(
+        admission.repository == repository,
+        "admission repository differs",
+    )?;
+    Ok(admission)
+}
+
 pub fn parse_channel(bytes: &[u8], now: u64) -> Result<Channel> {
     let raw = decode(bytes, MAX_RECORD)?;
     require(
@@ -823,7 +831,7 @@ pub fn parse_channel(bytes: &[u8], now: u64) -> Result<Channel> {
     let c: Channel = typed(raw)?;
     require(
         c.schema == "elevenid.installer-channel/v1"
-            && c.repository == REPOSITORY
+            && matches!(c.repository.as_str(), REPOSITORY | APPLICATION_REPOSITORY)
             && release_tier(&c.release_tag)? == c.channel,
         "channel identity differs",
     )?;
@@ -866,7 +874,7 @@ pub fn bind_release(
     expected_tag: &str,
 ) -> Result<(Admission, Inventory)> {
     let a = parse_admission(admission_bytes)?;
-    let inv = parse_inventory(inventory_bytes)?;
+    let inv = parse_inventory_for(inventory_bytes, &a.repository)?;
     require(
         a.source_sha == expected_source
             && a.release_tag == expected_tag
@@ -920,6 +928,7 @@ pub fn bind_channel(
     let a = parse_admission(admission_bytes)?;
     require(
         c.channel == expected_channel
+            && c.repository == a.repository
             && c.admission_sha256 == sha256(admission_bytes)
             && c.source_sha == a.source_sha
             && c.release_tag == a.release_tag,
@@ -952,7 +961,10 @@ pub(crate) fn verify_gh_certificate_for(
 ) -> Result<()> {
     let repository_id = match (repository, workflow) {
         (PLATFORM_REPOSITORY, PLATFORM_OPERATOR_WORKFLOW | PROMOTION_WORKFLOW) => "1459541945",
-        (APPLICATION_REPOSITORY, APPLICATION_STABLE_WORKFLOW | PROMOTION_WORKFLOW) => "1140864197",
+        (
+            APPLICATION_REPOSITORY,
+            APPLICATION_STABLE_WORKFLOW | APPLICATION_NIGHTLY_WORKFLOW | PROMOTION_WORKFLOW,
+        ) => "1140864197",
         (REPOSITORY, name) if name != PLATFORM_OPERATOR_WORKFLOW => "1140864197",
         _ => return Err("invalid expected certificate producer".into()),
     };
@@ -1553,6 +1565,33 @@ mod tests {
         .is_err());
         assert!(bind_channel(&bytes(&channel(&a)), &a, "stable", 1500).is_err());
     }
+    #[test]
+    fn renamed_admission_inventory_and_channel_must_share_the_exact_repository() {
+        let mut inventory_value = inventory();
+        inventory_value["repository"] = json!(APPLICATION_REPOSITORY);
+        let inventory_bytes = bytes(&inventory_value);
+        let mut admission_value = admission(&inventory_bytes);
+        admission_value["repository"] = json!(APPLICATION_REPOSITORY);
+        let admission_bytes = bytes(&admission_value);
+        let bind = |inventory_bytes: &[u8]| {
+            bind_release(
+                &admission_bytes,
+                inventory_bytes,
+                &"c".repeat(64),
+                &"a".repeat(40),
+                "v1.2.3-nightly.20261025.42",
+            )
+        };
+        assert!(bind(&inventory_bytes).is_ok());
+        inventory_value["repository"] = json!(REPOSITORY);
+        assert!(bind(&bytes(&inventory_value)).is_err());
+
+        let mut channel_value = channel(&admission_bytes);
+        assert!(bind_channel(&bytes(&channel_value), &admission_bytes, "nightly", 1500).is_err());
+        channel_value["repository"] = json!(APPLICATION_REPOSITORY);
+        assert!(bind_channel(&bytes(&channel_value), &admission_bytes, "nightly", 1500).is_ok());
+    }
+
     #[test]
     fn closed_records_reject_types_duplicates_unknowns_and_limits() {
         for value in [

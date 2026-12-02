@@ -478,10 +478,13 @@ main() (
         "$jq" -e --arg channel "$channel" '
             type == "object" and keys == ["channel","generation","record_sha256","repository","schema"]
             and .schema == "elevenid.installer-channel-pointer/v1"
-            and .repository == "ElevenID/marty-ui" and .channel == $channel
+            and (.repository == "ElevenID/marty-ui" or .repository == "ElevenID/application")
+            and .channel == $channel
             and (.generation | type == "number" and . > 0 and . < 9007199254740992 and floor == .)
             and (.record_sha256 | type == "string" and test("^[0-9a-f]{64}$"))
         ' "$stage/channel-pointer.json" >/dev/null || fail 'Invalid channel pointer'
+        repo=$("$jq" -er '.repository' "$stage/channel-pointer.json")
+        base="https://github.com/$repo/releases/download"
         generation=$("$jq" -er '.generation | tostring' "$stage/channel-pointer.json")
         signed_download "$base/installer-channel-$channel-$generation/installer-channel.json" "$stage/channel.json" 65536
         [ "$(digest "$stage/channel.json")" = "$("$jq" -er '.record_sha256' "$stage/channel-pointer.json")" ] || fail 'Channel record differs from pointer'
@@ -495,9 +498,9 @@ main() (
         select_channel
         promotion_source=$("$jq" -er '.promotion_source_sha | select(test("^[0-9a-f]{40}$"))' "$stage/channel.json")
         verify "$stage/channel.json" installer-promote.yml "$promotion_source" \
-            "$(run_field "$stage/channel.json" promotion_run_id)" "$(run_field "$stage/channel.json" promotion_run_attempt)"
-        "$jq" -e --arg channel "$channel" '
-            .schema == "elevenid.installer-channel/v1" and .repository == "ElevenID/marty-ui"
+            "$(run_field "$stage/channel.json" promotion_run_id)" "$(run_field "$stage/channel.json" promotion_run_attempt)" "$repo"
+        "$jq" -e --arg channel "$channel" --arg repository "$repo" '
+            .schema == "elevenid.installer-channel/v1" and .repository == $repository
             and .channel == $channel and (.generation | type == "number" and . > 0 and floor == .)
             and (.admission_sha256 | test("^[0-9a-f]{64}$"))
             and (.issued_at | type == "number" and floor == .)
@@ -513,9 +516,9 @@ main() (
     source=$("$jq" -er '.source_sha | select(test("^[0-9a-f]{40}$"))' "$stage/admission.json")
     promotion_source=$("$jq" -er '.promotion_source_sha | select(test("^[0-9a-f]{40}$"))' "$stage/admission.json")
     verify "$stage/admission.json" installer-promote.yml "$promotion_source" \
-        "$(run_field "$stage/admission.json" promotion_run_id)" "$(run_field "$stage/admission.json" promotion_run_attempt)"
-    "$jq" -e --arg tag "$version" --arg platform "$platform" '
-        .schema == "elevenid.installer-admission/v1" and .repository == "ElevenID/marty-ui"
+        "$(run_field "$stage/admission.json" promotion_run_id)" "$(run_field "$stage/admission.json" promotion_run_attempt)" "$repo"
+    "$jq" -e --arg tag "$version" --arg platform "$platform" --arg repository "$repo" '
+        .schema == "elevenid.installer-admission/v1" and .repository == $repository
         and .release_tag == $tag and .platform == $platform and .status == "accepted"
         and (.operator_sha256 | test("^[0-9a-f]{64}$"))
         and (.inventory_sha256 | test("^[0-9a-f]{64}$"))' "$stage/admission.json" >/dev/null
@@ -527,7 +530,7 @@ main() (
     signed_download "$base/$version/$operator_asset" "$stage/marty-deploy" 536870912
     [ "$(digest "$stage/marty-deploy")" = "$("$jq" -er '.operator_sha256' "$stage/admission.json")" ] || fail 'Operator digest differs from admitted version'
     verify "$stage/marty-deploy" "$workflow" "$source" \
-        "$(run_field "$stage/admission.json" build_run_id)" "$(run_field "$stage/admission.json" build_run_attempt)"
+        "$(run_field "$stage/admission.json" build_run_id)" "$(run_field "$stage/admission.json" build_run_attempt)" "$repo"
     if [ -f "$stage/channel.json" ]; then
         recheck_channel_pointer
     fi
