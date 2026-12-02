@@ -3,7 +3,8 @@
 //! methods. Its evidence bytes are deliberately inert and grant no authority.
 use super::*;
 use crate::{
-    installer_application, installer_features as features, installer_generation_plan::PlanSource,
+    installer_application, installer_features as features,
+    installer_generation_maintenance::PlanSource,
 };
 use std::os::unix::fs::PermissionsExt;
 
