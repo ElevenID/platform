@@ -58,6 +58,65 @@ def test_signed_inventory_cannot_redirect_the_exact_binding(platform_release, mo
     assert calls == [verifier.INVENTORY]
 
 
+@pytest.fixture
+def dual_release(platform_release):
+    args, _ = platform_release
+    directory = args["directory"]
+    arm64 = verifier.OPERATORS["arm64"]
+    (directory / arm64).write_bytes(b"arm64 operator fixture")
+    for suffix in (".sigstore.json", ".provenance.jsonl"):
+        (directory / (arm64 + suffix)).write_text("fixture", encoding="utf-8")
+    inventory = verifier.expected_dual_inventory(directory, **{
+        name: args[name] for name in ("source_sha", "tag", "run_id", "run_attempt", "product_inputs_sha256")
+    })
+    (directory / verifier.INVENTORY).write_text(json.dumps(inventory), encoding="utf-8")
+    return args, inventory
+
+
+def test_dual_inventory_requires_both_signed_static_operators(dual_release, monkeypatch):
+    args, inventory = dual_release
+    signed, checked = [], []
+    monkeypatch.setattr(verifier, "verify_subject", lambda subject, *p, **k: signed.append(subject.name))
+    monkeypatch.setattr(verifier, "require_static_operator",
+                        lambda subject, *, architecture: checked.append((subject.name, architecture)))
+
+    assert verifier.verify_operator(**args, inventory_version=2) == inventory
+    assert list(inventory["operators"]) == ["linux/amd64", "linux/arm64"]
+    assert signed == [verifier.INVENTORY, "marty-deploy-linux-amd64", "marty-deploy-linux-arm64"]
+    assert checked == [("marty-deploy-linux-amd64", "amd64"), ("marty-deploy-linux-arm64", "arm64")]
+
+
+@pytest.mark.parametrize("change", ["no-arm64", "swapped", "extra", "mutated-binary", "legacy-schema"])
+def test_dual_inventory_rejects_incomplete_or_changed_architecture_binding(dual_release, monkeypatch, change):
+    args, inventory = dual_release
+    operators = inventory["operators"]
+    directory = args["directory"]
+    if change == "no-arm64":
+        operators.pop("linux/arm64")
+    elif change == "swapped":
+        operators["linux/arm64"], operators["linux/amd64"] = operators["linux/amd64"], operators["linux/arm64"]
+    elif change == "extra":
+        operators["linux/riscv64"] = operators["linux/amd64"]
+    elif change == "mutated-binary":
+        (directory / "marty-deploy-linux-arm64").write_bytes(b"changed arm64 operator")
+    else:
+        inventory["schema"] = "elevenid.platform-operator-inventory/v1"
+    (directory / verifier.INVENTORY).write_text(json.dumps(inventory), encoding="utf-8")
+    signed = []
+    monkeypatch.setattr(verifier, "verify_subject", lambda subject, *p, **k: signed.append(subject.name))
+    with pytest.raises(ValueError, match="inventory identity or product inputs differ"):
+        verifier.verify_operator(**args, inventory_version=2)
+    assert signed == [verifier.INVENTORY]
+
+
+def test_dual_selection_cannot_fall_back_to_legacy_inventory(platform_release, monkeypatch):
+    args, _ = platform_release
+    (args["directory"] / "marty-deploy-linux-arm64").write_bytes(b"unsigned extra asset")
+    monkeypatch.setattr(verifier, "verify_subject", lambda *p, **k: None)
+    with pytest.raises(ValueError, match="inventory identity or product inputs differ"):
+        verifier.verify_operator(**args, inventory_version=2)
+
+
 def test_platform_certificate_requires_the_platform_repository_id_and_workflow():
     identity = dict(producer_repository="ElevenID/platform", workflow=".github/workflows/operator-release.yml",
                     source_sha="a" * 40, run_id=41, run_attempt=2)
