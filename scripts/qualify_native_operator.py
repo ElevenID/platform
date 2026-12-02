@@ -56,6 +56,7 @@ def qualify(args: argparse.Namespace) -> str:
             MARTY_OPERATOR_PRODUCT_INPUTS_DIR=str(inputs),
             MARTY_OPERATOR_PRODUCT_INPUTS_SHA256=receipt_digest,
             CARGO_PROFILE_DEV_DEBUG="0",
+            CARGO_PROFILE_TEST_DEBUG="0",
         )
         target = args.target_dir.resolve()
         cargo = ["cargo", "+1.95.0"]
@@ -101,7 +102,6 @@ def qualify(args: argparse.Namespace) -> str:
             if not (product / "deploy-config/catalog/services.json").is_file():
                 raise ValueError("operator test fixtures require a product root with its service catalog")
             env["MARTY_OPERATOR_TEST_PRODUCT_REPO"] = str(product)
-            env["CARGO_PROFILE_TEST_DEBUG"] = "0"
             subprocess.run([*cargo, "test", *build_options, "--no-run"], cwd=ROOT, env=env, check=True)
             subprocess.run([*cargo, "test", *build_options, "--test", "frozen_cli"], cwd=ROOT, env=env, check=True)
             subprocess.run([*cargo, "test", *build_options, "--lib", "installer_verify::"],
@@ -114,6 +114,7 @@ def qualify(args: argparse.Namespace) -> str:
                            cwd=ROOT, env=env, check=True)
             subprocess.run([*cargo, "test", *build_options, "--lib", "installer_rootless_storage_canary::tests"],
                            cwd=ROOT, env=env, check=True)
+        if args.arm64_smoke or args.test_product_repo is not None:
             env.update(
                 MARTY_OPERATOR_TEST_RELEASE_ASSETS=str(args.directory.resolve(strict=True)),
                 MARTY_OPERATOR_TEST_GH=str(args.gh.resolve(strict=True)),

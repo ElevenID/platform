@@ -152,7 +152,7 @@ jobs:
           rustup toolchain install 1.95.0 --profile minimal --target aarch64-unknown-linux-musl
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends musl-tools cmake binutils
-      - name: Build and execute the static arm64 operator with authenticated product inputs
+      - name: Build the static arm64 operator and verify the authenticated product with Rust
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
