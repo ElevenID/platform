@@ -2,7 +2,9 @@
 //! The fixture uses the actual typed selection, fixed bundle layers and binding
 //! methods. Its evidence bytes are deliberately inert and grant no authority.
 use super::*;
-use crate::{installer_application, installer_features as features};
+use crate::{
+    installer_application, installer_features as features, installer_generation_plan::PlanSource,
+};
 use std::os::unix::fs::PermissionsExt;
 
 fn private(path: &Path) -> BoundFile {
@@ -113,15 +115,18 @@ fn complete_profile(installation: &Path, cloudflare: bool, renewed: bool) -> Com
             ));
         }
     }
-    let base_layer = if cloudflare {
-        "compose.generation-managed.yml"
+    let generation = if cloudflare {
+        PlanSource::Managed
     } else {
-        "compose.generation.yml"
+        PlanSource::Public
     };
-    inputs.files.push(layer(
-        &bundle,
-        &format!("deploy-config/compose/selfhost-installer/{base_layer}"),
-    ));
+    let (name, bytes) = generation.layer();
+    let generation_path = bundle.join(name);
+    fs::write(&generation_path, bytes).unwrap();
+    fs::set_permissions(&generation_path, fs::Permissions::from_mode(0o644)).unwrap();
+    inputs
+        .files
+        .push(installer_application::bundle_bound(&bundle, name).unwrap());
     let identity_layer = layer(
         &bundle,
         &format!(
