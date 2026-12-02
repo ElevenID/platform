@@ -279,6 +279,19 @@ candidate selection and holds the journal at Provisioning after startup.
 `verify-platform-release --installed-candidate INSTALLATION TOOLS_DIR GH`
 rechecks the candidate under the journal lock. The promoted reopen command
 requires the two signed admission records and rejects the candidate selection.
+
+Before Platform promotion, run
+`verify-platform-release --check-product-admission` followed by the nine
+`verify-platform-operator` arguments, the independently selected SHA-256 of
+the Platform operator inventory, the private application admission path, and
+the independently selected SHA-256 of that admission. For a dual inventory,
+place `--inventory-version 2` before the nine arguments. Keep the admission's
+original Sigstore and provenance sidecars in the same private directory. The
+command checks the exact operator candidate, product inventory, and original
+application promotion signer, then prints the verified application admission
+digest. Run the staged and published installed journeys separately before
+signing a Platform admission.
+
 This source interface supplies a candidate installation for the acceptance
 observer. Admission still requires independently authenticated installed
 journey results from the staged and published acquisitions.
