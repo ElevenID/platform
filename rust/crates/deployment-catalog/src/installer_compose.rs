@@ -50,7 +50,10 @@ pub(crate) fn compose_fixture_path(name: &str) -> PathBuf {
             return PathBuf::from(staged).join(name);
         }
     }
-    // Other fixture layers remain at the pinned test source revision.
+    if let Some(staged) = std::env::var_os("MARTY_OPERATOR_TEST_SIGNED_FEATURE_DIR") {
+        return PathBuf::from(staged).join(name);
+    }
+    // Direct Cargo invocations use their pinned source fixtures.
     let source = if name == "docker-compose.yml" {
         "docker-compose.selfhost.prod.yml"
     } else {

@@ -11,7 +11,8 @@ import subprocess
 import tempfile
 
 from stage_operator_product_inputs import BUNDLE, RECEIPT, read_bundle_inputs, stage_inputs
-from verify_installer_provenance import PRODUCER_REPOSITORIES, REPOSITORY
+from verify_installer_provenance import PRODUCER_REPOSITORIES, REPOSITORY, verify_subject
+from verify_stable_installer import INVENTORY as PRODUCT_INVENTORY
 from verify_platform_operator import (
     INVENTORY, OPERATOR, OPERATORS, expected_inventory, release_identity, require_static_operator,
 )
@@ -28,16 +29,76 @@ ACME_FIXTURE_PATHS = (
 )
 
 
+FEATURE_FIXTURE_ENV = "MARTY_OPERATOR_TEST_SIGNED_FEATURE_DIR"
+FEATURE_FIXTURE_TAG = "v1.1.293-nightly.20261202.46820053353"
+FEATURE_FIXTURE_SOURCE = "07e1c687e9749f5bd8a9441e6459610b5f5f30d5"
+FEATURE_FIXTURE_RUN = 46822229490
+FEATURE_FIXTURE_ATTEMPT = 1
+FEATURE_FIXTURE_PATHS = (
+    "docker-compose.yml",
+    "docker-compose.selfhost.openbao.yml",
+    "deploy-config/compose/selfhost-installer/compose.bootstrap.yml",
+    "deploy-config/compose/selfhost-installer/compose.external-application-oidc.yml",
+    "deploy-config/compose/selfhost-installer/compose.external-oidc.yml",
+    "deploy-config/compose/selfhost-installer/compose.installer.yml",
+    "deploy-config/compose/selfhost-installer/compose.runtime.yml",
+    "deploy-config/compose/selfhost-installer/feature-profile/compose.agent-runtime.yml",
+    "deploy-config/compose/selfhost-installer/feature-profile/compose.agent-trust.yml",
+    "deploy-config/compose/selfhost-installer/feature-profile/compose.database.yml",
+    "deploy-config/compose/selfhost-installer/feature-profile/compose.delegated-use-owners.yml",
+    "deploy-config/compose/selfhost-installer/feature-profile/compose.delegated-use-runtime.yml",
+    "deploy-config/compose/selfhost-installer/feature-profile/compose.delegated-use.yml",
+    "deploy-config/compose/selfhost-installer/feature-profile/compose.feature-signing.yml",
+    "deploy-config/compose/selfhost-installer/feature-profile/compose.identities-renew.yml",
+    "deploy-config/compose/selfhost-installer/feature-profile/compose.identities.yml",
+    "deploy-config/compose/selfhost-installer/feature-profile/compose.runtime.yml",
+    "deploy-config/compose/selfhost-installer/feature-profile/compose.workflow-associations.yml",
+    "deploy-config/compose/selfhost-installer/feature-profile/compose.workflow-flow-https.yml",
+    "deploy-config/compose/selfhost-installer/feature-profile/compose.workflow-issuance.yml",
+    "deploy-config/compose/selfhost-installer/feature-profile/compose.workflow-observations.yml",
+    "deploy-config/compose/selfhost-installer/feature-profile/compose.workflow-prerequisite.yml",
+    "deploy-config/compose/selfhost-installer/feature-profile/compose.workflow-public-verification.yml",
+    "deploy-config/compose/selfhost-installer/feature-profile/compose.workflow-wallet.yml",
+)
+
+
 def stage_acme_fixtures(archive: Path, bundle_digest: str, destination: Path) -> None:
     fixtures = read_bundle_inputs(
         archive, {"size": archive.stat().st_size, "sha256": bundle_digest},
         paths=ACME_FIXTURE_PATHS, description="ACME test fixture",
     )
+    write_compose_fixtures(fixtures, destination)
+
+
+def write_compose_fixtures(fixtures: dict[str, bytes], destination: Path) -> None:
     destination.mkdir(mode=0o700)
     for name, payload in fixtures.items():
         path = destination / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(payload)
+
+
+def stage_feature_fixtures(directory: Path, destination: Path, *, gh: Path, cosign: Path) -> None:
+    for name in (PRODUCT_INVENTORY, BUNDLE):
+        verify_subject(
+            directory / name, directory / (name + ".provenance.jsonl"),
+            gh=gh, cosign=cosign, signature_bundle=directory / (name + ".sigstore.json"),
+            workflow=".github/workflows/nightly-release.yml", source_sha=FEATURE_FIXTURE_SOURCE,
+            run_id=FEATURE_FIXTURE_RUN, run_attempt=FEATURE_FIXTURE_ATTEMPT, producer_repository=REPOSITORY,
+        )
+    inventory = json.loads((directory / PRODUCT_INVENTORY).read_bytes())
+    if (inventory["repository"], inventory["source_sha"], inventory["release_tag"],
+            inventory["build_run_id"], inventory["build_run_attempt"]) != (
+            REPOSITORY, FEATURE_FIXTURE_SOURCE, FEATURE_FIXTURE_TAG,
+            FEATURE_FIXTURE_RUN, FEATURE_FIXTURE_ATTEMPT):
+        raise ValueError("signed feature fixture inventory does not identify the pinned nightly")
+    matches = [entry for entry in inventory["artifacts"] if entry["name"] == BUNDLE]
+    if len(matches) != 1:
+        raise ValueError("signed feature fixture requires one bundle inventory entry")
+    fixtures = read_bundle_inputs(
+        directory / BUNDLE, matches[0], paths=FEATURE_FIXTURE_PATHS, description="feature test fixture",
+    )
+    write_compose_fixtures(fixtures, destination)
 
 
 def qualify(args: argparse.Namespace) -> str:
@@ -75,6 +136,7 @@ def qualify(args: argparse.Namespace) -> str:
         for name in ("MARTY_DEPLOY_SOURCE_SHA", "MARTY_DEPLOY_RELEASE_TAG", "MARTY_OPERATOR_TEST_PRODUCT_REPO"):
             env.pop(name, None)
         env.pop(ACME_FIXTURE_ENV, None)
+        env.pop(FEATURE_FIXTURE_ENV, None)
         env.update(
             MARTY_OPERATOR_PRODUCT_INPUTS_DIR=str(inputs),
             MARTY_OPERATOR_PRODUCT_INPUTS_SHA256=receipt_digest,
@@ -139,6 +201,10 @@ def qualify(args: argparse.Namespace) -> str:
             compose_fixtures = Path(scratch) / "signed-acme-fixtures"
             stage_acme_fixtures(args.directory / BUNDLE, product_receipt["bundle_sha256"], compose_fixtures)
             env[ACME_FIXTURE_ENV] = str(compose_fixtures)
+            if args.test_feature_release_dir is not None:
+                feature_fixtures = Path(scratch) / "signed-feature-fixtures"
+                stage_feature_fixtures(args.test_feature_release_dir, feature_fixtures, gh=args.gh, cosign=args.cosign)
+                env[FEATURE_FIXTURE_ENV] = str(feature_fixtures)
             recovery_build = Path(scratch) / "recovery-test-artifacts.json"
             with recovery_build.open("x", encoding="utf-8") as records:
                 subprocess.run(
@@ -192,7 +258,12 @@ def main() -> None:
     for flag in ("run-id", "run-attempt"):
         parser.add_argument(f"--{flag}", type=int, required=True)
     parser.add_argument("--producer-repository", choices=PRODUCER_REPOSITORIES, default=REPOSITORY)
+    parser.add_argument("--test-feature-release-dir", type=Path,
+                        help="use the pinned signed nightly for amd64 feature-profile fixtures")
     args = parser.parse_args()
+    if args.test_feature_release_dir is not None and (
+            args.test_product_repo is None or args.arm64_smoke or args.release_dir is not None):
+        parser.error("signed feature fixtures require the amd64 product fixture lane")
     release = (args.release_dir, args.platform_source_sha, args.platform_tag,
                args.platform_run_id, args.platform_run_attempt)
     if any(value is not None for value in release) and any(value is None for value in release):

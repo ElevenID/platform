@@ -110,12 +110,23 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PRODUCT_INPUT_SHA: c31f35aa3cef6c3665d3bc22576520fa8aeca6d3
+          PRODUCT_DOWNLOAD_REPOSITORY: ${{ steps.product-source.outputs.repository }}
           CARGO_INCREMENTAL: '0'
         run: |
           set -euo pipefail
           test "$(git -C product-inputs rev-parse HEAD)" = "$PRODUCT_INPUT_SHA"
           scratch=${MARTY_OPERATOR_QUALIFICATION_SCRATCH:?}
+          umask 077
+          nightly="$scratch/nightly"
+          mkdir "$nightly"
+          nightly_tag=v1.1.293-nightly.20261202.46820053353
+          test "$(gh release view "$nightly_tag" --repo "$PRODUCT_DOWNLOAD_REPOSITORY" \
+            --json isImmutable,isPrerelease --jq '.isImmutable and .isPrerelease')" = true
+          gh release download "$nightly_tag" --repo "$PRODUCT_DOWNLOAD_REPOSITORY" --dir "$nightly" \
+            --pattern 'installer-inventory.json*' --pattern 'prepared-selfhost-bundle.zip*'
+          chmod 600 "$nightly"/*
           python3 scripts/qualify_native_operator.py --directory "$scratch/assets" \
+            --test-feature-release-dir "$nightly" \
             --target-dir "$scratch/target" --cosign "$scratch/cosign" \
             --gh "$scratch/gh_2.103.2_linux_amd64/bin/gh" --tag v1.1.292 \
             --source-sha ab8c96626100418f8a88a883380e807a575fbe16 --run-id 44026007182 --run-attempt 1 \
