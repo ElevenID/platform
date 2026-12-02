@@ -213,7 +213,7 @@ def qualify(args: argparse.Namespace) -> str:
             subprocess.run(
                 [*cargo, "test", *build_options, "--lib", "--",
                  "installer_application_env::tests",
-                 "installer_settings::tests::selected_public_values_reach_canonical_environment_and_survive_generation_selection"],
+                 "installer_ingress_config::tests", "installer_settings::tests"],
                 cwd=ROOT, check=True, env={
                     **env,
                     "MARTY_OPERATOR_PRODUCT_INPUTS_DIR": str(nightly_inputs),
