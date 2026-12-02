@@ -89,7 +89,9 @@ class ReleaseClient:
 
 
 @pytest.fixture
-def assets(tmp_path):
+def assets(tmp_path, monkeypatch):
+    # These fixtures exercise publication state transitions with synthetic assets.
+    monkeypatch.setattr(publisher, "require_static_operator", lambda _path: None)
     expected = {}
     for name in publisher.ASSETS:
         data = name.encode("ascii")
@@ -142,6 +144,28 @@ def test_refuse_publisher_mutation_when_existing_authority_differs(tmp_path, ass
             client.release["body"] = "Different draft"
     with pytest.raises(ValueError):
         publisher.publish(client, tmp_path, CANDIDATE, assets)
+    assert not client.mutations
+
+
+def test_dynamic_candidate_cannot_mutate_a_release(tmp_path, assets, monkeypatch):
+    def reject(path):
+        assert path == tmp_path / publisher.OPERATOR
+        raise ValueError("operator release must not require a dynamic loader")
+
+    monkeypatch.setattr(publisher, "require_static_operator", reject)
+    client = ReleaseClient()
+    with pytest.raises(ValueError, match="dynamic loader"):
+        publisher.publish(client, tmp_path, CANDIDATE, assets)
+    assert not client.mutations
+    assert client.tag_commit is None
+
+
+def test_published_history_remains_verifiable(tmp_path, assets, monkeypatch):
+    client = ReleaseClient()
+    assert publisher.publish(client, tmp_path, CANDIDATE, assets) == 5
+    client.mutations.clear()
+    monkeypatch.setattr(publisher, "require_static_operator", lambda _path: pytest.fail("historical release was rebuilt"))
+    assert publisher.publish(client, tmp_path, CANDIDATE, assets) == 5
     assert not client.mutations
 
 
