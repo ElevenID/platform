@@ -279,6 +279,12 @@ candidate selection and holds the journal at Provisioning after startup.
 `verify-platform-release --installed-candidate INSTALLATION TOOLS_DIR GH`
 rechecks the candidate under the journal lock. The promoted reopen command
 requires the two signed admission records and rejects the candidate selection.
+Use `verify-platform-release --observe-installed-candidate INSTALLATION
+TOOLS_DIR GH` to emit a JSON checkpoint from the same locked verification.
+It binds the installation and engine IDs, exact operator and product inventory,
+retained selection, bundle validation and runtime preflight. The installation
+must be rootless and in Provisioning. The checkpoint gives the deployment
+observer a verified binding for independently collected live journey evidence.
 This source interface supplies a candidate installation for the acceptance
 observer. Admission still requires independently authenticated installed
 journey results from the staged and published acquisitions.
