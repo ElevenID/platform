@@ -372,9 +372,21 @@ main() (
         inputs_sha=$("$jq" -er '.product_inputs_sha256' "$operator_inventory")
         fetch "$platform_base/$platform_version/operator-product-inputs.json" "$product_inputs" 65536
         [ "$(digest "$product_inputs")" = "$inputs_sha" ] || fail 'Application input receipt differs from signed platform selection'
+        case "$("$jq" -er '.schema' "$product_inputs")" in
+            elevenid.operator-product-inputs/v1)
+                product_admission_name=installer-admission
+                product_inventory_name=installer-inventory
+                product_admission_schema=elevenid.installer-admission/v1
+                ;;
+            elevenid.operator-product-inputs/v2)
+                product_admission_name=operator-product-admission
+                product_inventory_name=operator-product-inventory
+                product_admission_schema=elevenid.operator-product-admission/v1
+                ;;
+            *) fail 'Unsupported authenticated application product receipt' ;;
+        esac
         product_repo=$("$jq" -er '
-            select(.schema == "elevenid.operator-product-inputs/v1") | .producer_repository
-            | select(. == "ElevenID/marty-ui" or . == "ElevenID/application")
+            .producer_repository | select(. == "ElevenID/marty-ui" or . == "ElevenID/application")
         ' "$product_inputs")
         product_tag=$("$jq" -er '.release_tag | select(length <= 160 and test("\\Av(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\z"))' "$product_inputs")
         product_source=$("$jq" -er '.source_sha | select(test("^[0-9a-f]{40}$"))' "$product_inputs")
@@ -382,23 +394,25 @@ main() (
         product_attempt=$(run_field "$product_inputs" build_run_attempt)
         product_inventory_sha=$("$jq" -er '.inventory_sha256 | select(test("^[0-9a-f]{64}$"))' "$product_inputs")
         product_base="https://github.com/$product_repo/releases/download"
-        product_admission="$stage/installer-admission.json"
-        product_inventory="$stage/installer-inventory.json"
-        signed_download "$product_base/installer-admission-$product_tag/installer-admission.json" "$product_admission" 65536
+        product_admission="$stage/$product_admission_name.json"
+        product_inventory="$stage/$product_inventory_name.json"
+        signed_download "$product_base/$product_admission_name-$product_tag/$product_admission_name.json" "$product_admission" 65536
         [ "$(digest "$product_admission")" = "$("$jq" -er '.product_admission_sha256' "$promotion")" ] ||
             fail 'Application admission differs from the signed platform pairing'
         "$jq" -e --arg repository "$product_repo" --arg tag "$product_tag" --arg source "$product_source" \
-            --arg sha "$product_inventory_sha" --argjson run "$product_run" --argjson attempt "$product_attempt" '
-            .schema == "elevenid.installer-admission/v1" and .repository == $repository
+            --arg sha "$product_inventory_sha" --argjson run "$product_run" --argjson attempt "$product_attempt" \
+            --arg schema "$product_admission_schema" '
+            .schema == $schema and .repository == $repository
             and .release_tag == $tag and .source_sha == $source and .status == "accepted"
-            and .platform == "linux/amd64" and .inventory_sha256 == $sha
+            and (if $schema == "elevenid.installer-admission/v1" then .platform == "linux/amd64" else true end)
+            and .inventory_sha256 == $sha
             and .build_run_id == $run and .build_run_attempt == $attempt
         ' "$product_admission" >/dev/null || fail 'Application admission does not match the selected product'
         product_promotion=$("$jq" -er '.promotion_source_sha | select(test("^[0-9a-f]{40}$"))' "$product_admission")
         product_promotion_run=$(run_field "$product_admission" promotion_run_id)
         product_promotion_attempt=$(run_field "$product_admission" promotion_run_attempt)
         verify "$product_admission" installer-promote.yml "$product_promotion" "$product_promotion_run" "$product_promotion_attempt" "$product_repo"
-        signed_download "$product_base/$product_tag/installer-inventory.json" "$product_inventory" 65536
+        signed_download "$product_base/$product_tag/$product_inventory_name.json" "$product_inventory" 65536
         [ "$(digest "$product_inventory")" = "$product_inventory_sha" ] || fail 'Application inventory differs from its signed selection'
         verify "$product_inventory" cd.yml "$product_source" "$product_run" "$product_attempt" "$product_repo"
 
