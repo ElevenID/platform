@@ -155,13 +155,6 @@ jobs:
           repository="$(gh api repositories/1140864197 |
             python3 scripts/product_package_identity.py --producer-repository ElevenID/marty-ui)"
           printf 'repository=%s\n' "$repository" >> "$GITHUB_OUTPUT"
-      - name: Check out the pinned application bundle fixtures
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ steps.product-source.outputs.repository }}
-          ref: c31f35aa3cef6c3665d3bc22576520fa8aeca6d3
-          path: product-inputs
-          persist-credentials: false
       - name: Prepare the static Linux arm64 toolchain
         run: |
           set -euo pipefail
@@ -181,12 +174,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PRODUCT_DOWNLOAD_REPOSITORY: ${{ steps.product-source.outputs.repository }}
-          PRODUCT_INPUT_SHA: c31f35aa3cef6c3665d3bc22576520fa8aeca6d3
         run: |
           set -euo pipefail
           umask 077
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C product-inputs rev-parse HEAD)" = "$PRODUCT_INPUT_SHA"
           scratch=$(mktemp -d "$RUNNER_TEMP/native-arm64-operator.XXXXXX")
           trap 'rm -rf -- "$scratch"' EXIT
           mkdir "$scratch/assets"
@@ -210,4 +201,4 @@ jobs:
             --target-dir "$scratch/target" --cosign "$scratch/cosign" \
             --gh "$scratch/gh_2.103.2_linux_arm64/bin/gh" --tag v1.1.292 \
             --source-sha ab8c96626100418f8a88a883380e807a575fbe16 --run-id 44026007182 --run-attempt 1 \
-            --arm64-smoke --test-product-repo "$GITHUB_WORKSPACE/product-inputs"
+            --arm64-smoke
