@@ -10,7 +10,9 @@ import shutil
 import subprocess
 import tempfile
 
-from stage_operator_product_inputs import BUNDLE, RECEIPT, read_bundle_inputs, stage_inputs
+from stage_operator_product_inputs import (
+    BUNDLE, RECEIPT, read_bundle_inputs, stage_inputs, stage_nightly_test_inputs,
+)
 from verify_installer_provenance import PRODUCER_REPOSITORIES, REPOSITORY, verify_subject
 from verify_stable_installer import INVENTORY as PRODUCT_INVENTORY
 from verify_platform_operator import (
@@ -205,6 +207,23 @@ def qualify(args: argparse.Namespace) -> str:
                 feature_fixtures = Path(scratch) / "signed-feature-fixtures"
                 stage_feature_fixtures(args.test_feature_release_dir, feature_fixtures, gh=args.gh, cosign=args.cosign)
                 env[FEATURE_FIXTURE_ENV] = str(feature_fixtures)
+                nightly_inputs = Path(scratch) / "nightly-environment-inputs"
+                stage_nightly_test_inputs(
+                    args.test_feature_release_dir, nightly_inputs, source_sha=FEATURE_FIXTURE_SOURCE,
+                    tag=FEATURE_FIXTURE_TAG, run_id=FEATURE_FIXTURE_RUN, run_attempt=FEATURE_FIXTURE_ATTEMPT,
+                    gh=args.gh, cosign=args.cosign,
+                )
+                subprocess.run(
+                    [*cargo, "test", *build_options, "--lib", "--",
+                     "installer_application_env::tests",
+                     "installer_settings::tests::selected_public_values_reach_canonical_environment_and_survive_generation_selection"],
+                    cwd=ROOT, check=True, env={
+                        **env,
+                        "MARTY_OPERATOR_PRODUCT_INPUTS_DIR": str(nightly_inputs),
+                        "MARTY_OPERATOR_PRODUCT_INPUTS_SHA256": hashlib.sha256(
+                            (nightly_inputs / RECEIPT).read_bytes()).hexdigest(),
+                    },
+                )
             recovery_build = Path(scratch) / "recovery-test-artifacts.json"
             recovery_env = env.copy()
             recovery_env.pop("MARTY_OPERATOR_TEST_PRODUCT_REPO")

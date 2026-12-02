@@ -123,7 +123,8 @@ jobs:
           test "$(gh release view "$nightly_tag" --repo "$PRODUCT_DOWNLOAD_REPOSITORY" \
             --json isImmutable,isPrerelease --jq '.isImmutable and .isPrerelease')" = true
           gh release download "$nightly_tag" --repo "$PRODUCT_DOWNLOAD_REPOSITORY" --dir "$nightly" \
-            --pattern 'installer-inventory.json*' --pattern 'prepared-selfhost-bundle.zip*'
+            --pattern 'installer-inventory.json*' --pattern 'prepared-selfhost-bundle.zip*' \
+            --pattern 'install.sh*' --pattern 'marty-deploy-linux-amd64*' --pattern 'prepared-selfhost-images.json*'
           chmod 600 "$nightly"/*
           python3 scripts/qualify_native_operator.py --directory "$scratch/assets" \
             --test-feature-release-dir "$nightly" \
