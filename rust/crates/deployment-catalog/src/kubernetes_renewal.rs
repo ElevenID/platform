@@ -1401,7 +1401,7 @@ mod runtime {
                     let now = Duration::from_secs(1_800_000_000);
                     let mut certificate =
                         x509_cert::Certificate::from_pem(include_bytes!(concat!(
-                            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+                            env!("CARGO_MANIFEST_DIR"),
                             "/tests/fixtures/selfhost_ca_issuer_public.pem"
                         )))
                         .unwrap();

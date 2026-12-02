@@ -208,3 +208,15 @@ three package image pins it uses. The console preserved its single signed
 image pin and differed only by the current `UI_ENABLED_SECTIONS` setting.
 Standalone Compose 5.4.0 accepted both outputs in config-only mode. Installation,
 server-console compatibility and recovery qualification require runtime evidence.
+
+## Frozen CLI behavior fixtures
+
+Platform owns the two frozen deployment-catalog CLI behavior fixtures under
+`contracts/`. Their bytes come from application revision
+`c31f35aa3cef6c3665d3bc22576520fa8aeca6d3`. The behavior corpus is Git blob
+`d22e51401f761771e68162232a55215548fe70e7` and the legacy Python reference is
+`5cd9e919a4d1444f255351a5392c30b636d6c7da`. The 34 cases retain their original
+legacy digest and expected outputs. The tests still take a pinned product
+fixture root for the catalogs and product file paths exercised by the CLI.
+Application CI and the application script-closure check still consume their
+original copies.

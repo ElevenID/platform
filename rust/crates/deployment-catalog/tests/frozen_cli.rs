@@ -9,13 +9,15 @@ fn matches_frozen_python_cli_cases() {
     let root = PathBuf::from(env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"))
         .canonicalize()
         .unwrap();
-    let source = root.join("contracts/deployment-catalog-cli-behavior.json");
-    let corpus: Value = serde_json::from_slice(&std::fs::read(source).unwrap()).unwrap();
+    let corpus: Value = serde_json::from_str(include_str!(
+        "../../../../contracts/deployment-catalog-cli-behavior.json"
+    ))
+    .unwrap();
     let legacy_path = "contracts/deployment-catalog-cli-legacy-reference.json";
     assert_eq!(corpus["legacy_reference"]["path"], legacy_path);
-    let legacy_text = std::fs::read_to_string(root.join(legacy_path))
-        .unwrap()
-        .replace("\r\n", "\n");
+    let legacy_text =
+        include_str!("../../../../contracts/deployment-catalog-cli-legacy-reference.json")
+            .replace("\r\n", "\n");
     let expected_legacy_sha256 = "94d6f75b8f11ac598a23b573e1360952992b1c85744b7758af0603cfa6211b4c";
     assert_eq!(corpus["legacy_reference"]["sha256"], expected_legacy_sha256);
     assert_eq!(
