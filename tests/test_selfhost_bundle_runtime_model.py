@@ -60,7 +60,12 @@ def assert_connected(reader):
     workflow = reader(".github/workflows/ci.yml")
     assert "-p marty-selfhost-bundle --features product-integration" in workflow
     assert 'export MARTY_SELFHOST_BUNDLE_TEST_COMPOSE="$RUNNER_TEMP/compose-render-v5.4.0"' in workflow
-    assert 'export MARTY_SELFHOST_BUNDLE_TEST_REPO="$GITHUB_WORKSPACE/product-inputs"' in workflow
+    stage = workflow.index("- name: Stage the pinned application product fixtures")
+    packager = workflow.index("- name: Qualify the platform packager with the application inputs")
+    assert stage < packager
+    assert "python3 scripts/ci/stage-application-fixtures.py" in workflow[stage:packager]
+    assert '--output "$scratch/product-inputs"' in workflow[stage:packager]
+    assert 'export MARTY_SELFHOST_BUNDLE_TEST_REPO="$scratch/product-inputs"' in workflow[packager:]
     assert "          bash scripts/ci/install-compose-renderer.sh\n" in workflow
 
 
@@ -82,6 +87,7 @@ def test_actual_extracted_runtime_model_is_mandatory():
         "pin",
         "export",
         "external-renderer",
+        "fixture-output",
         "workspace",
     ],
 )
@@ -119,6 +125,8 @@ def test_disconnected_or_weakened_runtime_model_gate_refuses(fault):
                 return source.replace(
                     "export MARTY_SELFHOST_BUNDLE_TEST_COMPOSE=", "export ABSENT="
                 )
+            if fault == "fixture-output":
+                return source.replace('--output "$scratch/product-inputs"', '--output "$scratch/other"')
             if fault == "workspace":
                 return source.replace(
                     "-p marty-selfhost-bundle --features product-integration",

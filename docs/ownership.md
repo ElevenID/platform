@@ -276,8 +276,11 @@ private executable copy of the candidate. Pass the nine
 `verify-platform-operator` arguments in the same order, followed by the
 independently selected platform operator inventory SHA-256 and optional
 `--yes`. The same input form works with staged workflow artifacts and with
-the exact artifact bytes acquired from the immutable candidate release. The
-observer must capture the acquisition phase independently of this command.
+the exact artifact bytes acquired from the immutable candidate release.
+For a dual-architecture candidate, keep both signed binaries and their sidecars
+in the acquisition directory. The native installer reads the inventory version
+after authenticating it and executes only the amd64 binary. The observer
+captures the acquisition phase independently of this command.
 
 The candidate command authenticates the exact platform build and immutable
 application inventory and checks that the running binary matches the signed

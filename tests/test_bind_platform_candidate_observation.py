@@ -30,7 +30,7 @@ def inputs(tmp_path, monkeypatch):
     acquired = {
         "schema": evidence.ACQUISITION_SCHEMA, "phase": "staged", "repository": evidence.REPOSITORY,
         "source_sha": candidate.source, "release_tag": candidate.tag, "run_id": candidate.run,
-        "run_attempt": candidate.attempt, "inventory_version": 1,
+        "run_attempt": candidate.attempt, "inventory_version": candidate.inventory_version,
         "operator_inventory_sha256": candidate.inventory_sha, "product_inputs_sha256": candidate.inputs_sha,
         "origin": {"artifact_id": 29, "archive_bytes": 123, "archive_digest": "sha256:" + "f" * 64},
         "assets": {name: {"bytes": size, "digest": digest} for name, (size, digest) in assets.items()},
@@ -97,6 +97,29 @@ def test_refuses_mismatched_or_overclaimed_record(inputs, record, field, value):
     records[record][field] = value
     with pytest.raises(ValueError):
         bind(inputs)
+
+
+@pytest.mark.parametrize("phase", ["staged", "published"])
+def test_dual_candidate_observation_binds_the_running_amd64_member(inputs, monkeypatch, phase):
+    acquired, observed, candidate, directory = inputs
+    selected = evidence.Candidate(candidate.tag, candidate.source, candidate.run,
+                                  candidate.attempt, candidate.inputs_sha, candidate.inventory_sha,
+                                  inventory_version=2)
+    assets = {name: (1, "sha256:" + "e" * 64) for name in selected.asset_limits}
+    peer = "marty-deploy-linux-arm64"
+    assets[peer] = (1, "sha256:" + "9" * 64)
+    monkeypatch.setattr(evidence, "staged_assets", lambda *args: assets)
+    acquired.update(phase=phase, inventory_version=2,
+                    assets={name: {"bytes": size, "digest": digest}
+                            for name, (size, digest) in assets.items()})
+    if phase == "published":
+        acquired["origin"] = {"release_id": 80, "immutable": True, "anonymous": True}
+    result = bind((acquired, observed, selected, directory), phase=phase)
+    assert result["platform"]["operator_sha256"] == assets[evidence.OPERATOR][1][7:]
+    assert result["installation_ready"] is False and result["live_runtime_checked"] is False
+    observed["platform"]["operator_sha256"] = assets[peer][1][7:]
+    with pytest.raises(ValueError, match="retained observation differs"):
+        bind((acquired, observed, selected, directory), phase=phase)
 
 
 def test_refuses_unselected_operator_observation_bytes(inputs):

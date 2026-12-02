@@ -51,6 +51,34 @@ def test_every_asset_including_inventory_requires_the_original_producer(stage, m
                            "signature_bundle": directory / (subject.name + ".sigstore.json")}
 
 
+def test_independent_product_requires_only_its_own_attested_subjects(stage, monkeypatch):
+    directory, inventory, args = stage
+    inventory["schema"] = "elevenid.operator-product-inventory/v1"
+    inventory["artifacts"] = [
+        entry for entry in inventory["artifacts"] if entry["name"] in stable.PRODUCT_ARTIFACT_LIMITS
+    ]
+    path = directory / stable.PRODUCT_INVENTORY
+    path.write_text(json.dumps(inventory), encoding="utf-8")
+    for suffix in (".provenance.jsonl", ".sigstore.json"):
+        (directory / (path.name + suffix)).write_bytes(b"synthetic proof")
+    for name in (stable.INVENTORY, "install.sh", "marty-deploy-linux-amd64"):
+        for suffix in ("", ".provenance.jsonl", ".sigstore.json"):
+            (directory / (name + suffix)).unlink()
+    calls = []
+    monkeypatch.setattr(stable, "verify_subject", lambda subject, _proof, **options: calls.append((subject, options)))
+    assert stable.verify_product_release(directory, **args) == inventory
+    assert [subject.name for subject, _ in calls] == [path.name, *stable.PRODUCT_ARTIFACT_LIMITS]
+    assert all(options["workflow"] == stable.WORKFLOW and options["run_attempt"] == 2
+               for _, options in calls)
+    with pytest.raises(ValueError):
+        stable.verify_release(directory, **args)
+    with pytest.raises(ValueError, match="inventory identity"):
+        stable.verify_product_release(directory, **{**args, "run_attempt": 3})
+    (directory / (path.name + ".sigstore.json")).unlink()
+    with pytest.raises(ValueError):
+        stable.verify_product_release(directory, **args)
+
+
 def test_renamed_inventory_must_match_the_independently_selected_producer(stage, monkeypatch):
     directory, inventory, args = stage
     renamed = "ElevenID/application"
