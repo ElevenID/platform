@@ -99,14 +99,6 @@ jobs:
           printf 'MARTY_OPERATOR_QUALIFICATION_SCRATCH=%s\n' "$scratch" >> "$GITHUB_ENV"
           trap - EXIT
 
-      - name: Stage the pinned application product fixtures
-        env:
-          PRODUCT_DOWNLOAD_REPOSITORY: ${{ steps.product-source.outputs.repository }}
-        run: |
-          set -euo pipefail
-          scratch=${MARTY_OPERATOR_QUALIFICATION_SCRATCH:?}
-          python3 scripts/ci/stage-application-fixtures.py --repository "$PRODUCT_DOWNLOAD_REPOSITORY" \
-            --output "$scratch/product-inputs"
       - name: Compile native operator tests and run the CLI and verifier suites
         env:
           GH_TOKEN: ${{ github.token }}
@@ -126,11 +118,18 @@ jobs:
             --pattern 'install.sh*' --pattern 'marty-deploy-linux-amd64*' --pattern 'prepared-selfhost-images.json*'
           chmod 600 "$nightly"/*
           python3 scripts/qualify_native_operator.py --directory "$scratch/assets" \
-            --test-feature-release-dir "$nightly" \
+            --amd64-tests --test-feature-release-dir "$nightly" \
             --target-dir "$scratch/target" --cosign "$scratch/cosign" \
             --gh "$scratch/gh_2.103.2_linux_amd64/bin/gh" --tag v1.1.292 \
-            --source-sha ab8c96626100418f8a88a883380e807a575fbe16 --run-id 44026007182 --run-attempt 1 \
-            --test-product-repo "$scratch/product-inputs"
+            --source-sha ab8c96626100418f8a88a883380e807a575fbe16 --run-id 44026007182 --run-attempt 1
+      - name: Stage the pinned application product fixtures
+        env:
+          PRODUCT_DOWNLOAD_REPOSITORY: ${{ steps.product-source.outputs.repository }}
+        run: |
+          set -euo pipefail
+          scratch=${MARTY_OPERATOR_QUALIFICATION_SCRATCH:?}
+          python3 scripts/ci/stage-application-fixtures.py --repository "$PRODUCT_DOWNLOAD_REPOSITORY" \
+            --output "$scratch/product-inputs"
       - name: Qualify the platform packager with the application inputs
         run: |
           set -euo pipefail
