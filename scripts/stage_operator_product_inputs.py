@@ -11,7 +11,9 @@ import zipfile
 from pathlib import Path
 
 from verify_installer_provenance import PRODUCER_REPOSITORIES, REPOSITORY
-from verify_stable_installer import ARTIFACT_LIMITS, INVENTORY, verify_nightly_release, verify_release
+from verify_stable_installer import (
+    ARTIFACT_LIMITS, INVENTORY, PRODUCT_INVENTORY, verify_nightly_release, verify_product_release, verify_release,
+)
 
 
 BUNDLE = "prepared-selfhost-bundle.zip"
@@ -57,41 +59,59 @@ def read_bundle_inputs(bundle_path: Path, expected: dict, *, paths=INPUT_PATHS,
 
 
 def stage_inputs(directory: Path, output: Path, *, source_sha: str, tag: str, run_id: int,
-                 run_attempt: int, gh: Path, cosign: Path, producer_repository: str = REPOSITORY) -> dict:
-    """Verify the stable release, then write only the reviewed input subset.
+                 run_attempt: int, gh: Path, cosign: Path, producer_repository: str = REPOSITORY,
+                 product_inventory: bool = False, include_bootstrap_contract: bool = True) -> dict:
+    """Verify the selected stable inventory, then write the reviewed input subset.
 
     Keep the source private and exclude concurrent writers, as verify_release requires.
     The receipt is written last and identifies a completed staging directory.
     """
-    inventory = verify_release(directory, source_sha=source_sha, tag=tag, run_id=run_id,
-                               run_attempt=run_attempt, gh=gh, cosign=cosign,
-                               producer_repository=producer_repository)
-    return write_inputs(directory, output, inventory, require_bootstrap_contract=False)
+    verify = verify_product_release if product_inventory else verify_release
+    inventory = verify(directory, source_sha=source_sha, tag=tag, run_id=run_id,
+                       run_attempt=run_attempt, gh=gh, cosign=cosign,
+                       producer_repository=producer_repository)
+    return write_verified_inputs(
+        directory, output, inventory,
+        inventory_name=PRODUCT_INVENTORY if product_inventory else INVENTORY,
+        receipt_version=2 if product_inventory else 1,
+        include_bootstrap_contract=include_bootstrap_contract,
+    )
+
+
+def stage_nightly_test_inputs(directory: Path, output: Path, *, source_sha: str, tag: str,
+                              run_id: int, run_attempt: int, gh: Path, cosign: Path) -> dict:
+    """Create a fixture receipt for the selected installation-test nightly."""
+    inventory = verify_nightly_release(
+        directory, source_sha=source_sha, tag=tag, run_id=run_id, run_attempt=run_attempt,
+        gh=gh, cosign=cosign,
+    )
+    return write_verified_inputs(directory, output, inventory)
 
 
 def stage_nightly_bootstrap_inputs(directory: Path, output: Path, *, source_sha: str, tag: str,
                                    run_id: int, run_attempt: int, gh: Path, cosign: Path,
                                    producer_repository: str = REPOSITORY) -> dict:
     """Verify a nightly and require its signed standalone bootstrap contract."""
-    inventory = verify_nightly_release(directory, source_sha=source_sha, tag=tag, run_id=run_id,
-                                       run_attempt=run_attempt, gh=gh, cosign=cosign,
-                                       producer_repository=producer_repository)
-    return write_inputs(directory, output, inventory, require_bootstrap_contract=True)
+    inventory = verify_nightly_release(
+        directory, source_sha=source_sha, tag=tag, run_id=run_id, run_attempt=run_attempt,
+        gh=gh, cosign=cosign, producer_repository=producer_repository,
+    )
+    return write_verified_inputs(directory, output, inventory, require_bootstrap_contract=True)
 
 
-def write_inputs(directory: Path, output: Path, inventory: dict, *,
-                 require_bootstrap_contract: bool) -> dict:
+def write_verified_inputs(directory: Path, output: Path, inventory: dict, *,
+                          inventory_name: str = INVENTORY, receipt_version: int = 1,
+                          include_bootstrap_contract: bool = True, require_bootstrap_contract: bool = False) -> dict:
     archive = next(entry for entry in inventory["artifacts"] if entry["name"] == BUNDLE)
-    if require_bootstrap_contract:
-        inputs = read_bundle_inputs(directory / BUNDLE, archive, paths=(*INPUT_PATHS, BOOTSTRAP_REQUIRED))
-    else:
-        inputs = read_bundle_inputs(directory / BUNDLE, archive, optional=(BOOTSTRAP_REQUIRED,))
-    input_names = (*INPUT_PATHS, BOOTSTRAP_REQUIRED) if BOOTSTRAP_REQUIRED in inputs else INPUT_PATHS
-    with (directory / INVENTORY).open("rb") as stream:
+    paths = (*INPUT_PATHS, BOOTSTRAP_REQUIRED) if require_bootstrap_contract else INPUT_PATHS
+    optional = (BOOTSTRAP_REQUIRED,) if include_bootstrap_contract and not require_bootstrap_contract else ()
+    inputs = read_bundle_inputs(directory / BUNDLE, archive, paths=paths, optional=optional)
+    if BOOTSTRAP_REQUIRED in inputs and BOOTSTRAP_REQUIRED not in paths:
+        paths = (*paths, BOOTSTRAP_REQUIRED)
+    with (directory / inventory_name).open("rb") as stream:
         inventory_digest = hashlib.file_digest(stream, "sha256").hexdigest()
     receipt = {
-        "schema": ("elevenid.operator-product-inputs/v2" if BOOTSTRAP_REQUIRED in inputs
-                   else "elevenid.operator-product-inputs/v1"),
+        "schema": f"elevenid.operator-product-inputs/v{receipt_version}",
         "producer_repository": inventory["repository"],
         "source_sha": inventory["source_sha"],
         "release_tag": inventory["release_tag"],
@@ -101,7 +121,7 @@ def write_inputs(directory: Path, output: Path, inventory: dict, *,
         "bundle_sha256": archive["sha256"],
         "inputs": [
             {"path": name, "sha256": hashlib.sha256(inputs[name]).hexdigest(), "size": len(inputs[name])}
-            for name in input_names
+            for name in paths
         ],
     }
     if output.name in {"", ".."}:
@@ -131,6 +151,8 @@ def main() -> None:
     for argument in ("run-id", "run-attempt"):
         parser.add_argument("--" + argument, type=int, required=True)
     parser.add_argument("--producer-repository", choices=PRODUCER_REPOSITORIES, default=REPOSITORY)
+    parser.add_argument("--product-inventory", action="store_true",
+                        help="read the independent product inventory and emit a version 2 receipt")
     try:
         stage_inputs(**vars(parser.parse_args()))
     except (OSError, ValueError, zipfile.BadZipFile) as error:

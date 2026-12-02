@@ -1,6 +1,8 @@
 //! Deployment metadata and native KMS operator commands.
 
 mod aggregate_plan;
+#[cfg(test)]
+mod product_test_fixture;
 pub mod beta_rehearsal;
 pub mod beta_runtime_config;
 mod compose_model;

@@ -9,10 +9,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import qualify_native_operator as qualification
 
 
-@pytest.mark.parametrize("competing_mode", ["release_dir", "test_product_repo"])
-def test_nightly_bootstrap_refuses_release_and_checkout_modes(competing_mode):
-    args = Namespace(check_nightly_bootstrap_contract=True, release_dir=None, test_product_repo=None)
-    setattr(args, competing_mode, Path("forbidden"))
+@pytest.mark.parametrize("competing_mode", ["release_dir", "amd64_tests", "arm64_smoke", "product_inventory"])
+def test_nightly_bootstrap_refuses_other_qualification_modes(competing_mode):
+    args = Namespace(check_nightly_bootstrap_contract=True, release_dir=None,
+                     amd64_tests=False, arm64_smoke=False, product_inventory=False)
+    setattr(args, competing_mode, Path("forbidden") if competing_mode == "release_dir" else True)
     with pytest.raises(ValueError, match="checkout-free, unreleased build"):
         qualification.qualify(args)
 

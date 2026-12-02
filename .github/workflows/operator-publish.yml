@@ -4,6 +4,12 @@ run-name: Publish platform operator candidate ${{ inputs.tag }}
 on:
   workflow_dispatch:
     inputs:
+      inventory_version:
+        description: '1 for the original amd64 candidate or 2 for a dual-architecture candidate'
+        type: choice
+        required: true
+        default: '1'
+        options: ['1', '2']
       tag:
         description: Exact signed platform candidate version
         required: true
@@ -43,6 +49,7 @@ jobs:
       actions: read
       contents: write
     env:
+      INVENTORY_VERSION: ${{ inputs.inventory_version }}
       PLATFORM_TAG: ${{ inputs.tag }}
       PLATFORM_SOURCE: ${{ inputs.source }}
       PLATFORM_RUN: ${{ inputs.run }}
@@ -65,6 +72,7 @@ jobs:
           mkdir "$ROOT" "$ROOT/assets"
           printf 'ROOT=%s\n' "$ROOT" >> "$GITHUB_ENV"
           python3 scripts/publish_platform_candidate.py intake \
+            --inventory-version "$INVENTORY_VERSION" \
             --tag "$PLATFORM_TAG" --source "$PLATFORM_SOURCE" --run "$PLATFORM_RUN" --attempt "$PLATFORM_ATTEMPT" \
             --inputs-sha "$PRODUCT_INPUTS_SHA" --inventory-sha "$OPERATOR_INVENTORY_SHA" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -99,6 +107,7 @@ jobs:
           umask 077
           chmod 700 "$ROOT/assets"
           python3 scripts/publish_platform_candidate.py publish \
+            --inventory-version "$INVENTORY_VERSION" \
             --tag "$PLATFORM_TAG" --source "$PLATFORM_SOURCE" --run "$PLATFORM_RUN" --attempt "$PLATFORM_ATTEMPT" \
             --inputs-sha "$PRODUCT_INPUTS_SHA" --inventory-sha "$OPERATOR_INVENTORY_SHA" \
             --artifact-id "$ARTIFACT_ID" \

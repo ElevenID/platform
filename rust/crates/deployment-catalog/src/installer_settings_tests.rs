@@ -157,10 +157,7 @@ fn selected_public_values_reach_canonical_environment_and_survive_generation_sel
     )
     .unwrap();
     let selected = state.with_inspection(load).unwrap().unwrap();
-    let example = include_str!(concat!(
-        env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
-        "/.env.selfhost.production.example"
-    ));
+    let example = crate::installer_application_env::example_fixture();
     let tls: String = example
         .lines()
         .filter(|line| line.contains("_TLS_KMS_KEY_"))
@@ -206,10 +203,7 @@ fn selected_public_values_reach_canonical_environment_and_survive_generation_sel
     };
     let result = render_selected(
         example,
-        include_str!(concat!(
-            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
-            "/docker-compose.selfhost.prod.yml"
-        )),
+        &std::fs::read_to_string(crate::installer_compose::compose_fixture_path("docker-compose.yml")).unwrap(),
         &tls,
         &parameters,
         &images,
