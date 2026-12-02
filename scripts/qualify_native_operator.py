@@ -113,6 +113,8 @@ def qualify(args: argparse.Namespace) -> str:
                  "--test", "signed_product_replay", "--", "--ignored"],
                 cwd=ROOT, env=env, check=True,
             )
+        if args.arm64_smoke or args.test_product_repo is not None:
+            subprocess.run([*cargo, "test", *build_options, "--test", "frozen_cli"], cwd=ROOT, env=env, check=True)
         if args.test_product_repo is not None and not args.arm64_smoke:
             product = args.test_product_repo.resolve(strict=True)
             if not (product / "deploy-config/catalog/services.json").is_file():
@@ -129,7 +131,6 @@ def qualify(args: argparse.Namespace) -> str:
                  str(recovery_build), str(target)],
                 cwd=ROOT, env={**env, "RUNNER_TEMP": scratch}, check=True,
             )
-            subprocess.run([*cargo, "test", *build_options, "--test", "frozen_cli"], cwd=ROOT, env=env, check=True)
             subprocess.run([*cargo, "test", *build_options, "--lib", "installer_verify::"],
                            cwd=ROOT, env=env, check=True)
             subprocess.run([*cargo, "test", *build_options, "--lib", "installer_release::tests"],
