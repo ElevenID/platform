@@ -37,8 +37,9 @@ def selected_run(client, *, repository, repository_id, workflow, source, run, at
     record = client.request(f"repos/{repository}/actions/runs/{run}/attempts/{attempt}")
     identity = record.get("repository") or {}
     head = record.get("head_repository") or {}
-    require(identity.get("id") == repository_id and identity.get("full_name") == repository
-            and head.get("id") == repository_id and head.get("full_name") == repository
+    identities = PRODUCER_REPOSITORIES if repository_id == int(REPOSITORY_ID) else (repository,)
+    require(identity.get("id") == repository_id and identity.get("full_name") in identities
+            and head.get("id") == repository_id and head.get("full_name") in identities
             and type(record.get("id")) is int and record["id"] == run
             and type(record.get("run_attempt")) is int and record["run_attempt"] == attempt
             and record.get("path") == workflow and record.get("head_sha") == source

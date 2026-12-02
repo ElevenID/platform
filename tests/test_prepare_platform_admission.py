@@ -1,6 +1,7 @@
 """Test Platform promotion without executing or publishing any release."""
 import hashlib
 import json
+import platform
 from pathlib import Path
 import sys
 
@@ -17,6 +18,8 @@ def write(path, value):
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
+    if platform.system() != "Linux" or platform.machine() != "x86_64":
+        pytest.skip("Platform promotion executes its native Linux amd64 verifier")
     tmp_path.chmod(0o700)
     platform_inventory = b"selected Platform operator inventory"
     platform_digest = hashlib.sha256(platform_inventory).hexdigest()
