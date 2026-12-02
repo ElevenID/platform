@@ -333,9 +333,12 @@ The nine imported files preserve their original bytes. The last source changes
 were `ff0ca087` for managed key references and `ee9367e7` for self-host identity.
 Both use the platform lockfile, with the application's URL and UUID versions.
 
-Application signing-keys and the Passport keyless edge still depend on their
-local crate paths. A pinned dependency adoption must qualify those callers
-alongside the operator before their local copies can be retired.
+[Application PR #2136](https://github.com/ElevenID/marty-ui/pull/2136) switched
+Signing Keys and the Passport keyless edge to the Platform crates and retired
+their local copies. The application workspace pins all six shared Platform
+dependencies to [the reviewed Platform commit](https://github.com/ElevenID/platform/tree/2e969b576bb9e719b99308050cc19cc1b331c8cc).
+The main and feature-probe lockfiles resolve their Platform packages to that
+same commit.
 
 ## Passport tenant keyring configuration
 
@@ -345,10 +348,9 @@ constant-time comparison, rejects duplicate organizations and secrets, and
 redacts secret values from debug output. Its behavior comes from the
 [application keyring](https://github.com/ElevenID/marty-ui/blob/c31f35aa3cef6c3665d3bc22576520fa8aeca6d3/rust/crates/passport-auth/src/lib.rs).
 
-The application owns request authentication, principal construction, and the
-opt-in internal service credential. Before removing its local decoder, qualify
-the pinned platform dependency in the application and the operator's settings
-validation.
+The application uses Platform's `marty-passport-tenant-config` decoder.
+It owns request authentication, principal construction, and the opt-in
+internal service credential.
 
 ## AWS signing grant configuration
 
@@ -358,9 +360,20 @@ reader. The platform crate uses the application's pinned MMF validator with
 AWS SDK support disabled. The crate parses configuration without making AWS
 requests.
 
-The application continues to own grant route authorization, minting,
-verification, and replay handling. Pinned dependency adoption qualifies both
-the operator's foundation validation and the service authority selection.
+The application uses Platform's `marty-signing-grant-config` crate and owns
+grant route authorization, minting, verification, and replay handling.
+
+## Application operator retirement
+
+The application CD, nightly and CI workflows still build its local
+`marty-deployment-catalog` operator. The local developer wrapper and the
+Compose, recovery and ownership checks also use that source. Migrate the
+publication lanes to a qualified Platform operator and move or replace the
+source-based checks before removing the application crate. Use the same
+selected product inputs for the affected checks and verify installed fresh
+installation, upgrade, rollback and recovery with the deployment owner.
+[Application PR #2140](https://github.com/ElevenID/marty-ui/pull/2140) tracks
+the embedded product input boundary.
 
 ## Kubernetes OpenBao bootstrap inputs
 
