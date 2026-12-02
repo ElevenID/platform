@@ -28,7 +28,7 @@ const DNS: &str = "helloworld.letsencrypt.org";
 pub(crate) const OBSERVED: u64 = 1_739_989_800;
 pub(crate) const REPLACED: u64 = OBSERVED + 9 * 3600;
 const LEAF: &[u8] = include_bytes!(concat!(
-    env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+    env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/acme/le-first-shortlived-leaf.pem"
 ));
 
