@@ -18,6 +18,8 @@ CATALOG = (
     "deploy-config/stacks",
 )
 TEST_INPUTS = (
+    # The native Compose source-assembly cases read this standalone overlay.
+    "deploy-config/compose/selfhost-cloudflare/compose.cloudflare.yml",
     "release/stack-lock.json",
     "scripts/load-secrets-env.sh",
     "services/entrypoint.sh",
