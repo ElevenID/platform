@@ -206,10 +206,12 @@ def qualify(args: argparse.Namespace) -> str:
                 stage_feature_fixtures(args.test_feature_release_dir, feature_fixtures, gh=args.gh, cosign=args.cosign)
                 env[FEATURE_FIXTURE_ENV] = str(feature_fixtures)
             recovery_build = Path(scratch) / "recovery-test-artifacts.json"
+            recovery_env = env.copy()
+            recovery_env.pop("MARTY_OPERATOR_TEST_PRODUCT_REPO")
             with recovery_build.open("x", encoding="utf-8") as records:
                 subprocess.run(
-                    [*cargo, "test", *build_options, "--no-run", "--message-format=json"],
-                    cwd=ROOT, env=env, stdout=records, check=True,
+                    [*cargo, "test", *build_options, "--lib", "--no-run", "--message-format=json"],
+                    cwd=ROOT, env=recovery_env, stdout=records, check=True,
                 )
             subprocess.run(
                 ["bash", str(ROOT / "scripts/ci/qualify-installer-recovery-fixtures.sh"),

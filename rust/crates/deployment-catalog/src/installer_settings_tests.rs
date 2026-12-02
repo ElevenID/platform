@@ -157,10 +157,7 @@ fn selected_public_values_reach_canonical_environment_and_survive_generation_sel
     )
     .unwrap();
     let selected = state.with_inspection(load).unwrap().unwrap();
-    let example = include_str!(concat!(
-        env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
-        "/.env.selfhost.production.example"
-    ));
+    let example = crate::product_test_fixture::text(".env.selfhost.production.example");
     let tls: String = example
         .lines()
         .filter(|line| line.contains("_TLS_KMS_KEY_"))
@@ -205,11 +202,8 @@ fn selected_public_values_reach_canonical_environment_and_survive_generation_sel
         openbao_port: 18200,
     };
     let result = render_selected(
-        example,
-        include_str!(concat!(
-            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
-            "/docker-compose.selfhost.prod.yml"
-        )),
+        &example,
+        &crate::product_test_fixture::text("docker-compose.selfhost.prod.yml"),
         &tls,
         &parameters,
         &images,

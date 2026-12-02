@@ -59,7 +59,7 @@ pub(crate) fn compose_fixture_path(name: &str) -> PathBuf {
     } else {
         name
     };
-    PathBuf::from(env!("MARTY_OPERATOR_TEST_PRODUCT_REPO")).join(source)
+    crate::product_test_fixture::root().join(source)
 }
 
 const MAX_FILE: u64 = 2 * 1024 * 1024;
@@ -1159,7 +1159,7 @@ mod tests {
                 let path = bundle.join(name);
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
                 fs::copy(
-                    Path::new(env!("MARTY_OPERATOR_TEST_PRODUCT_REPO")).join(name),
+                    crate::product_test_fixture::root().join(name),
                     &path,
                 )
                 .unwrap();

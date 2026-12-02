@@ -494,10 +494,7 @@ esac
 
     #[test]
     fn readiness_matches_installer_ingress_and_saved_gateway_configuration() {
-        let compose = include_str!(concat!(
-            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
-            "/docker-compose.selfhost.prod.yml"
-        ));
+        let compose = crate::product_test_fixture::text("docker-compose.selfhost.prod.yml");
         let raw = compose
             .lines()
             .find_map(|line| {
@@ -521,10 +518,7 @@ esac
         ready["services"]["unexpected"] = json!({"status":"healthy"});
         assert!(!readiness_valid(&ready, &required));
 
-        let agent = include_str!(concat!(
-            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
-            "/deploy-config/compose/selfhost-installer/feature-profile/compose.agent-trust.yml"
-        ));
+        let agent = crate::product_test_fixture::text("deploy-config/compose/selfhost-installer/feature-profile/compose.agent-trust.yml");
         let agent_raw = agent
             .lines()
             .find_map(|line| {
@@ -573,10 +567,7 @@ esac
         for bad in ["", "auth,auth", "auth, signing-keys", "foreign/path"] {
             assert!(parse_required_services(bad).is_err());
         }
-        assert!(include_str!(concat!(
-            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
-            "/docker/nginx-selfhost.prod.conf.template"
-        ))
+        assert!(crate::product_test_fixture::text("docker/nginx-selfhost.prod.conf.template")
         .contains("location = /health/ready"));
     }
 
