@@ -20,7 +20,9 @@ from verify_installer_provenance import (
     PLATFORM_OPERATOR_WORKFLOW,
     local_file,
 )
-from verify_platform_operator import INVENTORY, OPERATOR, MAX_INVENTORY, MAX_OPERATOR, MAX_SIDECAR, verify_operator
+from verify_platform_operator import (
+    INVENTORY, OPERATOR, MAX_INVENTORY, MAX_OPERATOR, MAX_SIDECAR, require_static_operator, verify_operator,
+)
 from verify_product_candidate import require
 
 
@@ -207,6 +209,10 @@ def publish(client, directory, candidate, expected):
         check_tag(client, candidate)
         check_release(release, candidate, expected, draft=False)
         return release["id"]
+
+    # Existing immutable releases above retain their original verification.
+    # Reject superseded dynamic artifacts before creating or modifying a draft.
+    require_static_operator(directory / OPERATOR)
 
     def require_immutable():
         require(client.request(f"{REPO}/immutable-releases", policy=True).get("enabled") is True,

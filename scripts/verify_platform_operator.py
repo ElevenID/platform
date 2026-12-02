@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import re
+import subprocess
 
 from verify_installer_provenance import (
     PLATFORM_OPERATOR_REPOSITORY,
@@ -20,6 +22,17 @@ OPERATOR = "marty-deploy-linux-amd64"
 MAX_OPERATOR = 512 * 1024 * 1024
 MAX_INVENTORY = 16 * 1024
 MAX_SIDECAR = 1024 * 1024
+
+
+def require_static_operator(executable: Path) -> None:
+    output = subprocess.check_output(
+        ["readelf", "-h", "-l", "-d", str(executable)],
+        env={**os.environ, "LC_ALL": "C"}, text=True,
+    )
+    if not re.search(r"^\s*Machine:\s+Advanced Micro Devices X86-64\s*$", output, re.MULTILINE):
+        raise ValueError("operator release must be Linux amd64 ELF")
+    if re.search(r"^\s*INTERP\b|\(NEEDED\)", output, re.MULTILINE):
+        raise ValueError("operator release must not require a dynamic loader or shared library")
 
 
 def expected_inventory(operator: Path, *, source_sha: str, tag: str, run_id: int,

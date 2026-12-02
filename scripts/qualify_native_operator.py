@@ -6,30 +6,18 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import tempfile
 
 from stage_operator_product_inputs import RECEIPT, stage_inputs
 from verify_installer_provenance import PRODUCER_REPOSITORIES, REPOSITORY
-from verify_platform_operator import INVENTORY, OPERATOR, expected_inventory
+from verify_platform_operator import INVENTORY, OPERATOR, expected_inventory, require_static_operator
 
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "rust/crates/deployment-catalog/Cargo.toml"
 RELEASE_TARGET = "x86_64-unknown-linux-musl"
-
-
-def require_static_operator(executable: Path) -> None:
-    output = subprocess.check_output(
-        ["readelf", "-h", "-l", "-d", str(executable)],
-        env={**os.environ, "LC_ALL": "C"}, text=True,
-    )
-    if not re.search(r"^\s*Machine:\s+Advanced Micro Devices X86-64\s*$", output, re.MULTILINE):
-        raise ValueError("operator release must be Linux amd64 ELF")
-    if re.search(r"^\s*INTERP\b|\(NEEDED\)", output, re.MULTILINE):
-        raise ValueError("operator release must not require a dynamic loader or shared library")
 
 
 def qualify(args: argparse.Namespace) -> str:
