@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import tempfile
 
-from stage_operator_product_inputs import RECEIPT, stage_inputs
+from stage_operator_product_inputs import BUNDLE, RECEIPT, read_bundle_inputs, stage_inputs
 from verify_installer_provenance import PRODUCER_REPOSITORIES, REPOSITORY
 from verify_platform_operator import (
     INVENTORY, OPERATOR, OPERATORS, expected_inventory, release_identity, require_static_operator,
@@ -21,6 +21,23 @@ ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "rust/crates/deployment-catalog/Cargo.toml"
 RELEASE_TARGET = "x86_64-unknown-linux-musl"
 ARM64_TARGET = "aarch64-unknown-linux-musl"
+ACME_FIXTURE_ENV = "MARTY_OPERATOR_TEST_SIGNED_ACME_DIR"
+ACME_FIXTURE_PATHS = (
+    "deploy-config/compose/selfhost-installer/compose.acme.yml",
+    "deploy-config/compose/selfhost-installer/compose.acme-runtime.yml",
+)
+
+
+def stage_acme_fixtures(archive: Path, bundle_digest: str, destination: Path) -> None:
+    fixtures = read_bundle_inputs(
+        archive, {"size": archive.stat().st_size, "sha256": bundle_digest},
+        paths=ACME_FIXTURE_PATHS, description="ACME test fixture",
+    )
+    destination.mkdir(mode=0o700)
+    for name, payload in fixtures.items():
+        path = destination / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
 
 
 def qualify(args: argparse.Namespace) -> str:
@@ -48,7 +65,7 @@ def qualify(args: argparse.Namespace) -> str:
             raise ValueError("operator release checkout must be clean")
     with tempfile.TemporaryDirectory(prefix="platform-operator-") as scratch:
         inputs = Path(scratch) / "inputs"
-        stage_inputs(
+        product_receipt = stage_inputs(
             args.directory, inputs, source_sha=args.source_sha, tag=args.tag,
             run_id=args.run_id, run_attempt=args.run_attempt, gh=args.gh,
             cosign=args.cosign, producer_repository=args.producer_repository,
@@ -57,6 +74,7 @@ def qualify(args: argparse.Namespace) -> str:
         env = os.environ.copy()
         for name in ("MARTY_DEPLOY_SOURCE_SHA", "MARTY_DEPLOY_RELEASE_TAG", "MARTY_OPERATOR_TEST_PRODUCT_REPO"):
             env.pop(name, None)
+        env.pop(ACME_FIXTURE_ENV, None)
         env.update(
             MARTY_OPERATOR_PRODUCT_INPUTS_DIR=str(inputs),
             MARTY_OPERATOR_PRODUCT_INPUTS_SHA256=receipt_digest,
@@ -118,6 +136,9 @@ def qualify(args: argparse.Namespace) -> str:
             if not (product / "deploy-config/catalog/services.json").is_file():
                 raise ValueError("operator test fixtures require a product root with its service catalog")
             env["MARTY_OPERATOR_TEST_PRODUCT_REPO"] = str(product)
+            compose_fixtures = Path(scratch) / "signed-acme-fixtures"
+            stage_acme_fixtures(args.directory / BUNDLE, product_receipt["bundle_sha256"], compose_fixtures)
+            env[ACME_FIXTURE_ENV] = str(compose_fixtures)
             recovery_build = Path(scratch) / "recovery-test-artifacts.json"
             with recovery_build.open("x", encoding="utf-8") as records:
                 subprocess.run(

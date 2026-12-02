@@ -39,6 +39,26 @@ mod generation;
 #[cfg(test)]
 #[path = "installer_compose_recovery_tests.rs"]
 mod recovery_tests;
+#[cfg(test)]
+pub(crate) fn compose_fixture_path(name: &str) -> PathBuf {
+    if matches!(
+        name,
+        crate::installer_acme_host::LAYER
+            | "deploy-config/compose/selfhost-installer/compose.acme-runtime.yml"
+    ) {
+        if let Some(staged) = std::env::var_os("MARTY_OPERATOR_TEST_SIGNED_ACME_DIR") {
+            return PathBuf::from(staged).join(name);
+        }
+    }
+    // Other fixture layers remain at the pinned test source revision.
+    let source = if name == "docker-compose.yml" {
+        "docker-compose.selfhost.prod.yml"
+    } else {
+        name
+    };
+    PathBuf::from(env!("MARTY_OPERATOR_TEST_PRODUCT_REPO")).join(source)
+}
+
 const MAX_FILE: u64 = 2 * 1024 * 1024;
 // The combined external OIDC/PostgreSQL, settings, and signed connector
 // profile binds 17 files before startup and up to 21 with cleanup evidence.
