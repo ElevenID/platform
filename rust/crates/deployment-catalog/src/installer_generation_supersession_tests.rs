@@ -484,6 +484,37 @@ fn completed_stale_producer_without_runtime_replacement_keeps_the_serving_census
 }
 
 #[test]
+fn supersession_rejects_an_expired_joint_claim_without_the_retained_record() {
+    let mut fixture = Fixture::new(false);
+    fixture.require().unwrap();
+    fixture
+        .supersession
+        .previous_evidence_sha256
+        .insert(FEATURE_RENEWAL_EVIDENCE.into(), "a".repeat(64));
+    assert!(fixture.require().is_err());
+}
+
+#[test]
+fn staged_feature_is_not_retired_by_an_intent_without_a_baseline() {
+    let mut fixture = Fixture::new(false);
+    let installation = fixture.root.path();
+    let value = &mut fixture.supersession;
+    let binding = fixture.previous.sha256().unwrap();
+    let record = value.scope().record("supersession-intent");
+    value
+        .previous_evidence_sha256
+        .insert(FEATURE_RENEWAL_EVIDENCE.into(), "a".repeat(64));
+    write(installation, &record, value);
+    assert!(!expired_feature_retired(installation, value.previous(), 1, &binding).unwrap());
+    write(
+        installation,
+        &value.scope().record("supersession-baseline"),
+        &fixture.baseline,
+    );
+    assert!(expired_feature_retired(installation, value.previous(), 1, &binding).is_err());
+}
+
+#[test]
 fn missing_consumer_after_lost_create_response_has_a_stopped_exact_model_baseline() {
     let fixture = Fixture::new(true);
     fixture.require().unwrap();
@@ -658,6 +689,60 @@ fn expiry_is_distinct_from_corrupt_public_material_or_clock_rollback() {
 
 #[path = "installer_generation_supersession_additional_tests.rs"]
 mod additional;
+
+#[test]
+fn expired_joint_recovery_recognizes_only_the_completed_feature_helper_replacement() {
+    use super::super::feature_renewal::require_completed_feature_transition;
+    const FEATURE_HELPER: &str = "installer-feature-identities";
+    let fixture = Fixture::new(false);
+    let inputs = &fixture.old.helper_inputs;
+    let mut resources = ProjectResources::default();
+    for (role, digit, setup) in [
+        ("installer-generation", '1', true),
+        (FEATURE_HELPER, '2', true),
+        ("api", '3', false),
+    ] {
+        resources
+            .containers
+            .insert(role.into(), identity(role, digit, setup, true));
+    }
+    let baseline = receipt("base-wait", "base", inputs, resources.clone(), false);
+    assert!(require_completed_feature_transition(&baseline, &baseline).is_err());
+
+    resources.containers.insert(
+        FEATURE_HELPER.into(),
+        identity(FEATURE_HELPER, '4', true, true),
+    );
+    let feature = receipt("feature-wait", "feature", inputs, resources.clone(), false);
+    require_completed_feature_transition(&baseline, &feature).unwrap();
+
+    let mut failed = feature.clone();
+    failed
+        .status
+        .iter_mut()
+        .find(|row| row["Service"] == FEATURE_HELPER)
+        .unwrap()["ExitCode"] = json!(1);
+    assert!(require_completed_feature_transition(&baseline, &failed).is_err());
+    let mut restarted = feature.clone();
+    restarted
+        .resources
+        .as_mut()
+        .unwrap()
+        .containers
+        .get_mut(FEATURE_HELPER)
+        .unwrap()
+        .setup_execution
+        .as_mut()
+        .unwrap()
+        .completed_without_restart = false;
+    assert!(require_completed_feature_transition(&baseline, &restarted).is_err());
+
+    resources
+        .containers
+        .insert("api".into(), identity("api", '5', false, false));
+    let changed_api = receipt("feature-wait", "feature", inputs, resources, false);
+    assert!(require_completed_feature_transition(&baseline, &changed_api).is_err());
+}
 
 #[path = "installer_generation_attempt_lineage_tests.rs"]
 mod lineage;
