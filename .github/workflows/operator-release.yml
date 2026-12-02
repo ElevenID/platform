@@ -71,8 +71,10 @@ jobs:
           [[ "$PRODUCT_SHA" =~ ^[a-f0-9]{40}$ && "$PRODUCT_INPUTS_SHA256" =~ ^[a-f0-9]{64}$ ]]
           [[ "$PRODUCT_RUN" =~ ^[1-9][0-9]*$ && "$PRODUCT_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
           mkdir "$ROOT" "$ROOT/assets"
-          test "$(gh release view "$PRODUCT_TAG" --repo "$PRODUCT_REPOSITORY" --json isImmutable --jq .isImmutable)" = true
-          gh release download "$PRODUCT_TAG" --repo "$PRODUCT_REPOSITORY" --dir "$ROOT/assets" \
+          download_repository="$(gh api repositories/1140864197 |
+            python3 scripts/product_package_identity.py --producer-repository "$PRODUCT_REPOSITORY")"
+          test "$(gh release view "$PRODUCT_TAG" --repo "$download_repository" --json isImmutable --jq .isImmutable)" = true
+          gh release download "$PRODUCT_TAG" --repo "$download_repository" --dir "$ROOT/assets" \
             --pattern 'install.sh*' --pattern 'installer-inventory.json*' \
             --pattern 'marty-deploy-linux-amd64*' --pattern 'prepared-selfhost-bundle.zip*' --pattern 'prepared-selfhost-images.json*'
           curl --fail --silent --show-error --location --retry 2 --output "$ROOT/cosign" \

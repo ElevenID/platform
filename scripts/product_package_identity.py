@@ -5,11 +5,15 @@ This structural check does not authenticate signatures or qualify a release.
 """
 from __future__ import annotations
 
+import argparse
+import json
 import re
+import sys
 
 LEGACY_PRODUCT_REPOSITORY = "ElevenID/marty-ui"
 PRODUCT_REPOSITORIES = (LEGACY_PRODUCT_REPOSITORY, "ElevenID/application")
 PRODUCT_REPOSITORY_ID = "1140864197"
+PRODUCT_REPOSITORY_NODE = "R_kgDORAA0xQ"
 
 PRODUCTS = {
     "marty-server": ("server-v", {"services", "migrations", "openbao-didcomm", "keycloak"}),
@@ -23,6 +27,24 @@ PINNED_IMAGE = re.compile(r"[a-z0-9][a-z0-9:._/-]*@sha256:[0-9a-f]{64}")
 def require(condition: bool, message: str) -> None:
     if not condition:
         raise ValueError(message)
+
+
+def product_repository_route(identity: dict, *, producer_repository: str) -> str:
+    """Resolve the download route while leaving the original signer selected."""
+    require(producer_repository in PRODUCT_REPOSITORIES, "unknown product producer repository")
+    require(
+        isinstance(identity, dict)
+        and identity.get("id") == int(PRODUCT_REPOSITORY_ID)
+        and identity.get("node_id") == PRODUCT_REPOSITORY_NODE
+        and identity.get("full_name") in PRODUCT_REPOSITORIES,
+        "retained product repository identity differs",
+    )
+    current = identity["full_name"]
+    require(
+        current == producer_repository or producer_repository == LEGACY_PRODUCT_REPOSITORY,
+        "selected product producer has no current repository route",
+    )
+    return current
 
 
 def package_images(
@@ -73,3 +95,19 @@ def package_images(
         )
         refs[image["role"]] = ref
     return refs
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Resolve product repository routing from ID-based GitHub metadata.")
+    parser.add_argument("--producer-repository", choices=PRODUCT_REPOSITORIES, required=True)
+    args = parser.parse_args()
+    try:
+        raw = sys.stdin.buffer.read(65537)
+        require(0 < len(raw) <= 65536, "repository metadata exceeds bound")
+        print(product_repository_route(json.loads(raw), producer_repository=args.producer_repository))
+    except (ValueError, OSError):
+        parser.exit(1, "Product repository route refused.\n")
+
+
+if __name__ == "__main__":
+    main()
