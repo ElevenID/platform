@@ -391,10 +391,23 @@ fn response_time(response: &reqwest::Response) -> Result<u64> {
     let mut dates = response.headers().get_all(reqwest::header::DATE).iter();
     let value = dates.next().ok_or(REFUSED)?.to_str().map_err(|_| REFUSED)?;
     require(dates.next().is_none() && value.len() <= 64)?;
-    let date = chrono::DateTime::parse_from_rfc2822(value).map_err(|_| REFUSED)?;
-    require(date.offset().local_minus_utc() == 0 && date.timestamp() > 0)?;
-    date.timestamp().try_into().map_err(|_| REFUSED.into())
+    http_date_seconds(value)
 }
+fn http_date_seconds(value: &str) -> Result<u64> {
+    let date = time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc2822)
+        .map_err(|_| REFUSED)?;
+    if let Some((weekday, _)) = value.split_once(',') {
+        // The maintained parser reads the weekday without verifying its agreement with the date.
+        require(
+            weekday
+                .trim()
+                .eq_ignore_ascii_case(&date.weekday().to_string()[..3]),
+        )?;
+    }
+    require(date.offset().whole_seconds() == 0 && date.unix_timestamp() > 0)?;
+    date.unix_timestamp().try_into().map_err(|_| REFUSED.into())
+}
+
 async fn bounded_json(mut response: reqwest::Response) -> Result<Value> {
     require(response.status().is_success())?;
     let mut bytes = Vec::new();
@@ -1123,3 +1136,22 @@ fn validate_lookup(
 #[cfg(test)]
 #[path = "installer_acme_credentials_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod http_date_tests {
+    use super::http_date_seconds;
+
+    #[test]
+    fn accepts_utc_dates_and_refuses_wrong_weekday_or_offset() {
+        assert_eq!(
+            http_date_seconds("Mon, 30 Nov 2026 12:00:00 GMT").unwrap(),
+            1796040000
+        );
+        assert_eq!(
+            http_date_seconds("30 Nov 2026 12:00:00 +0000").unwrap(),
+            1796040000
+        );
+        assert!(http_date_seconds("Tue, 30 Nov 2026 12:00:00 GMT").is_err());
+        assert!(http_date_seconds("Mon, 30 Nov 2026 12:00:00 +0100").is_err());
+    }
+}

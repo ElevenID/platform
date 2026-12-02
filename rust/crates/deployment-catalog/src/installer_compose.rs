@@ -3402,8 +3402,16 @@ impl ComposeSession {
                         require(
                             started.len() <= 64
                                 && finished.len() <= 64
-                                && chrono::DateTime::parse_from_rfc3339(started).is_ok()
-                                && chrono::DateTime::parse_from_rfc3339(finished).is_ok(),
+                                && time::OffsetDateTime::parse(
+                                    started,
+                                    &time::format_description::well_known::Rfc3339,
+                                )
+                                .is_ok()
+                                && time::OffsetDateTime::parse(
+                                    finished,
+                                    &time::format_description::well_known::Rfc3339,
+                                )
+                                .is_ok(),
                         )?;
                         Some(SetupExecution {
                             started_at: started.into(),
