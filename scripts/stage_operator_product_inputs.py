@@ -29,8 +29,9 @@ INPUT_PATHS = (
 )
 
 
-def read_bundle_inputs(bundle_path: Path, expected: dict) -> dict[str, bytes]:
-    prefix_paths = {BUNDLE_PREFIX + path: path for path in INPUT_PATHS}
+def read_bundle_inputs(bundle_path: Path, expected: dict, *, paths=INPUT_PATHS,
+                       description: str = "operator") -> dict[str, bytes]:
+    prefix_paths = {BUNDLE_PREFIX + path: path for path in paths}
     with bundle_path.open("rb") as stream:
         if (stream.seek(0, 2) != expected["size"] or expected["size"] > ARTIFACT_LIMITS[BUNDLE]):
             raise ValueError("authenticated operator bundle size differs")
@@ -47,10 +48,10 @@ def read_bundle_inputs(bundle_path: Path, expected: dict) -> dict[str, bytes]:
                 if (relative in inputs or member.create_system != 3
                         or not stat.S_ISREG(member.external_attr >> 16)
                         or not 0 < member.file_size <= MAX_INPUT_BYTES):
-                    raise ValueError(f"invalid operator input member: {relative}")
+                    raise ValueError(f"invalid {description} input member: {relative}")
                 inputs[relative] = bundle.read(member)
-    if inputs.keys() != set(INPUT_PATHS):
-        raise ValueError("authenticated bundle lacks the required operator inputs")
+    if inputs.keys() != set(paths):
+        raise ValueError(f"authenticated bundle lacks the required {description} inputs")
     return inputs
 
 
