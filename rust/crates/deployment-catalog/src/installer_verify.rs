@@ -164,18 +164,19 @@ fn text(path: &Path) -> Result<&str> {
 
 /// Verify the platform subjects and the separately signed stable application inventory.
 pub fn verify_platform_operator(args: &[String]) -> Result<()> {
-    let (version, selected) = match args {
-        [flag, version, selected @ ..] if flag == "--inventory-version" => {
-            let version = match version.as_str() {
-                "1" => Version::V1,
-                "2" => Version::V2,
-                _ => return Err("unsupported platform operator inventory version".into()),
-            };
-            (version, selected)
-        }
-        _ => (Version::V1, args),
-    };
+    let (version, selected) = platform_inventory_args(args)?;
     verify_platform_candidate(selected, version).map(|_| ())
+}
+
+fn platform_inventory_args(args: &[String]) -> Result<(Version, &[String])> {
+    match args {
+        [flag, version, selected @ ..] if flag == "--inventory-version" => match version.as_str() {
+            "1" => Ok((Version::V1, selected)),
+            "2" => Ok((Version::V2, selected)),
+            _ => Err("unsupported platform operator inventory version".into()),
+        },
+        _ => Ok((Version::V1, args)),
+    }
 }
 
 struct VerifiedPlatformCandidate {
@@ -282,9 +283,12 @@ fn product_repository(product: &release::Inventory) -> Result<&'static str> {
     }
 }
 
-/// Verify or retain a promoted pairing before attaching a runtime.
+/// Verify Platform release evidence before attaching a runtime.
 pub fn verify_platform_release(args: &[String]) -> Result<()> {
     match args {
+        [mode, inputs @ ..] if mode == "--check-product-admission" => {
+            check_product_admission(inputs)
+        }
         [mode, installation, stage, gh] if mode == "--installed" => {
             platform_release_retention::check_installation(
                 Path::new(installation),
@@ -405,6 +409,77 @@ fn check_candidate_pairing(args: &[String], inventory_sha: &str) -> Result<Check
     Ok(candidate.checked())
 }
 
+fn verify_product_admission(
+    candidate: &VerifiedPlatformCandidate,
+    path: &Path,
+    expected_sha256: Option<&str>,
+) -> Result<Vec<u8>> {
+    let bytes = read_private_record(path)?;
+    let digest = release::sha256(&bytes);
+    if expected_sha256.is_some_and(|expected| expected != digest) {
+        return Err("application admission differs from the selected digest".into());
+    }
+    let admission = release::bind_product_admission(
+        &bytes,
+        &candidate.product,
+        &candidate.product_inventory_bytes,
+    )?;
+    verify_admission_signature(
+        &candidate.tools,
+        path,
+        &digest,
+        product_repository(&candidate.product)?,
+        &admission.promotion_source_sha,
+        admission.promotion_run_id,
+        admission.promotion_run_attempt,
+    )?;
+    Ok(bytes)
+}
+
+fn verify_admission_signature(
+    tools: &VerificationTools,
+    path: &Path,
+    expected_sha256: &str,
+    repository: &'static str,
+    source: &str,
+    run: u64,
+    attempt: u64,
+) -> Result<()> {
+    tools.check_tools()?;
+    if tools.verify_with_producer(
+        path,
+        repository,
+        release::PROMOTION_WORKFLOW,
+        source,
+        run,
+        attempt,
+        crate::installer_runtime::run_installer_verifier,
+    )? != expected_sha256
+    {
+        return Err("admission changed during verification".into());
+    }
+    Ok(())
+}
+
+fn check_product_admission(args: &[String]) -> Result<()> {
+    let [selection @ .., operator_inventory_sha, product_admission, product_admission_sha] = args
+    else {
+        return Err("product admission verification requires the exact candidate, admission, and selected digests".into());
+    };
+    let (version, selection) = platform_inventory_args(selection)?;
+    let candidate = verify_platform_candidate(selection, version)?;
+    if release::sha256(&candidate.operator_inventory_bytes) != *operator_inventory_sha {
+        return Err("signed candidate inventory differs from the selected digest".into());
+    }
+    verify_product_admission(
+        &candidate,
+        Path::new(product_admission),
+        Some(product_admission_sha),
+    )?;
+    println!("{product_admission_sha}");
+    Ok(())
+}
+
 fn check_platform_release(
     args: &[String],
 ) -> Result<(PlatformReleaseDigests, CheckedPlatformRelease)> {
@@ -412,13 +487,7 @@ fn check_platform_release(
         return Err("platform release verification requires both admission records".into());
     };
     let candidate = verify_platform_candidate(candidate, Version::V1)?;
-    let product_path = Path::new(product_admission);
-    let product_bytes = read_private_record(product_path)?;
-    let product = release::bind_product_admission(
-        &product_bytes,
-        &candidate.product,
-        &candidate.product_inventory_bytes,
-    )?;
+    let product_bytes = verify_product_admission(&candidate, Path::new(product_admission), None)?;
     let platform_path = Path::new(platform_admission);
     let platform_bytes = read_private_record(platform_path)?;
     let platform = release::bind_platform_admission(
@@ -426,39 +495,15 @@ fn check_platform_release(
         &candidate.operator_inventory_bytes,
         &product_bytes,
     )?;
-    let tools = &candidate.tools;
-    for (path, bytes, repository, source, run, attempt) in [
-        (
-            product_path,
-            &product_bytes,
-            product_repository(&candidate.product)?,
-            product.promotion_source_sha.as_str(),
-            product.promotion_run_id,
-            product.promotion_run_attempt,
-        ),
-        (
-            platform_path,
-            &platform_bytes,
-            PLATFORM_REPOSITORY,
-            platform.promotion_source_sha.as_str(),
-            platform.promotion_run_id,
-            platform.promotion_run_attempt,
-        ),
-    ] {
-        tools.check_tools()?;
-        if tools.verify_with_producer(
-            path,
-            repository,
-            release::PROMOTION_WORKFLOW,
-            source,
-            run,
-            attempt,
-            crate::installer_runtime::run_installer_verifier,
-        )? != release::sha256(bytes)
-        {
-            return Err("admission changed during verification".into());
-        }
-    }
+    verify_admission_signature(
+        &candidate.tools,
+        platform_path,
+        &release::sha256(&platform_bytes),
+        PLATFORM_REPOSITORY,
+        &platform.promotion_source_sha,
+        platform.promotion_run_id,
+        platform.promotion_run_attempt,
+    )?;
     let digests = PlatformReleaseDigests {
         operator_inventory_sha256: release::sha256(&candidate.operator_inventory_bytes),
         application_admission_sha256: release::sha256(&product_bytes),
@@ -818,6 +863,22 @@ mod tests {
                 Ok(certificate())
             }
         })
+    }
+
+    #[test]
+    fn product_admission_rejects_an_unknown_inventory_version_before_reading_inputs() {
+        let args = [
+            "--inventory-version",
+            "3",
+            "inventory-sha256",
+            "product-admission",
+            "product-admission-sha256",
+        ]
+        .map(String::from);
+        assert_eq!(
+            check_product_admission(&args).unwrap_err(),
+            "unsupported platform operator inventory version"
+        );
     }
 
     #[test]
