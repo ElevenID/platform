@@ -106,6 +106,18 @@ fn extract_payload(directory: &Path, inventory: &Inventory) -> Result<PathBuf, S
     )
 }
 
+/// Exercise the same ingress renderer used by managed Platform provisioning.
+pub(crate) fn validate_platform_ingress(bundle: &Path) -> Result<(), String> {
+    let template = crate::installer_tls_outputs::bundle_text(
+        bundle,
+        "docker/nginx-selfhost.prod.conf.template",
+        131072,
+    )?;
+    crate::installer_ingress_config::render(&template, "https://localhost:18443")
+        .map(|_| ())
+        .map_err(|error| format!("platform product cannot render managed ingress: {error}"))
+}
+
 /// Download only the product payloads chosen by the authenticated application inventory.
 pub(crate) async fn prepare_platform_product(
     inventory: &Inventory,
@@ -170,6 +182,13 @@ mod tests {
         let observation =
             validate_downloaded_platform_product(&inventory, &tools, output.path()).unwrap();
         let retained = platform_bundle_observation(&inventory, output.path()).unwrap();
+        if inventory.release_tag == "v1.1.292" {
+            let bundle = output.path().join("extracted/selfhost-prepared");
+            assert_eq!(
+                validate_platform_ingress(&bundle).unwrap_err(),
+                "platform product cannot render managed ingress: installer ingress template or origin differs from the reviewed contract"
+            );
+        }
         assert_eq!(
             serde_json::to_value(observation).unwrap(),
             serde_json::to_value(&retained).unwrap()
