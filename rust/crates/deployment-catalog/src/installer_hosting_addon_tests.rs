@@ -182,7 +182,8 @@ fn state_fixture_for(
     files::set_permissions(root.path(), files::Permissions::from_mode(0o700)).unwrap();
     let installation = root.path().join("installation");
     let platform_product = platform_inventory.is_some();
-    let inventory = platform_inventory.unwrap_or_else(|| serde_json::from_slice(&inventory_fixture()).unwrap());
+    let inventory = platform_inventory
+        .unwrap_or_else(|| serde_json::from_slice(&inventory_fixture()).unwrap());
     let release_tag = inventory["release_tag"].as_str().unwrap().to_owned();
     let inventory = bytes(&inventory);
     let identity = Identity {
@@ -334,6 +335,11 @@ fn platform_connector_uses_the_retained_renamed_product() {
         private(
             &installation.join("evidence/installer-inventory.json"),
             &bytes(other),
+        );
+        assert!(state.with_inspection(approved_images).is_err());
+        private(
+            &installation.join("evidence/installer-inventory.json"),
+            &inventory_fixture(),
         );
         assert!(state.with_inspection(approved_images).is_err());
     }
