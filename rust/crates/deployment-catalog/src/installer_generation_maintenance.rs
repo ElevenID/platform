@@ -283,7 +283,10 @@ pub(crate) fn require_producer_journal_at(
             && start["installation_ready"] == false,
     )
 }
-pub(crate) use tx::{completed_predecessor, require_attempt_incoming, unused_predecessor};
+pub(crate) use tx::{
+    completed_predecessor, expired_feature_retired, observe_pending_expired_joint,
+    require_attempt_incoming, unused_predecessor,
+};
 
 fn selected(installation: &Path) -> Result<Option<Selected>> {
     let Some(pointer) = optional(installation, SELECTOR)? else {
