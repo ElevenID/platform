@@ -132,6 +132,7 @@ def qualify(args: argparse.Namespace) -> str:
             args.directory, inputs, source_sha=args.source_sha, tag=args.tag,
             run_id=args.run_id, run_attempt=args.run_attempt, gh=args.gh,
             cosign=args.cosign, producer_repository=args.producer_repository,
+            product_inventory=args.product_inventory,
         )
         receipt_digest = hashlib.sha256((inputs / RECEIPT).read_bytes()).hexdigest()
         env = os.environ.copy()
@@ -275,6 +276,8 @@ def main() -> None:
     for flag in ("run-id", "run-attempt"):
         parser.add_argument(f"--{flag}", type=int, required=True)
     parser.add_argument("--producer-repository", choices=PRODUCER_REPOSITORIES, default=REPOSITORY)
+    parser.add_argument("--product-inventory", action="store_true",
+                        help="use the independent stable product inventory for this release build")
     parser.add_argument("--test-feature-release-dir", type=Path,
                         help="use the pinned signed nightly for amd64 feature-profile fixtures")
     args = parser.parse_args()
@@ -288,6 +291,8 @@ def main() -> None:
         parser.error("release preparation requires the output directory, platform source, tag, run, and attempt")
     if args.arm64_release_member and args.release_dir is None:
         parser.error("an arm64 release member requires release preparation")
+    if args.product_inventory and not args.release_dir:
+        parser.error("independent product inventory requires release preparation")
     try:
         receipt = qualify(args)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
