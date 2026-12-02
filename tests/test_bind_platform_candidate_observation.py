@@ -51,7 +51,7 @@ def inputs(tmp_path, monkeypatch):
     return acquired, observed, candidate, tmp_path
 
 
-def bind(inputs, *, phase="staged", observation_sha=None):
+def bind(inputs, *, phase="staged", observation_sha=None, check_origin=False):
     acquired, observed, candidate, directory = inputs
     acquisition_hash = put(directory / "acquisition.json", acquired)
     observation = directory / "observation.json"
@@ -60,6 +60,7 @@ def bind(inputs, *, phase="staged", observation_sha=None):
         phase=phase, acquisition=directory, acquisition_sha=acquisition_hash,
         observation=observation, observation_sha=observation_sha or actual_observation_hash,
         candidate=candidate, gh=directory / "gh", cosign=directory / "cosign",
+        check_origin=check_origin, token="test-token",
     )
 
 
@@ -108,3 +109,38 @@ def test_refuses_changed_authenticated_product_receipt(inputs):
     put(directory / "assets" / evidence.RECEIPT, {"source_sha": "0" * 40})
     with pytest.raises(ValueError, match="selected digest"):
         bind(inputs)
+
+
+def test_current_staged_origin_matches_authoritative_artifact(inputs, monkeypatch):
+    acquired, _, selected, _ = inputs
+    origin = acquired["origin"].copy()
+
+    def metadata(client, candidate):
+        assert client.token == "test-token" and candidate == selected
+        return {"id": origin["artifact_id"], "size_in_bytes": origin["archive_bytes"],
+                "digest": origin["archive_digest"]}
+
+    monkeypatch.setattr(evidence, "candidate_artifact_metadata", metadata)
+    assert bind(inputs, check_origin=True)["phase"] == "staged"
+    acquired["origin"]["artifact_id"] += 1
+    with pytest.raises(ValueError, match="current Actions artifact metadata"):
+        bind(inputs, check_origin=True)
+
+
+def test_current_published_origin_matches_immutable_asset_metadata(inputs, monkeypatch):
+    acquired, _, selected, _ = inputs
+    acquired["phase"] = "published"
+    acquired["origin"] = {"release_id": 80, "immutable": True, "anonymous": True}
+    origin = acquired["origin"].copy()
+    assets = {name: (entry["bytes"], entry["digest"]) for name, entry in acquired["assets"].items()}
+    observed = assets.copy()
+
+    def listing(client, candidate):
+        assert isinstance(client, evidence.AnonymousGithub) and candidate == selected
+        return origin, observed
+
+    monkeypatch.setattr(evidence, "published_assets", listing)
+    assert bind(inputs, phase="published", check_origin=True)["phase"] == "published"
+    observed[evidence.OPERATOR] = (1, "sha256:" + "0" * 64)
+    with pytest.raises(ValueError, match="current immutable release"):
+        bind(inputs, phase="published", check_origin=True)

@@ -327,6 +327,13 @@ publication receipt identifies the exact producer, release and assets for the
 deployment owner's published-phase acquisition. The installed-journey
 observer still acquires the candidate independently on the qualification host.
 
+For a new promotion preflight, pass `--check-current-origin` to the
+acquisition-to-observation binder. It compares the staged archive identity
+with its successful Actions attempt or checks the anonymous immutable release
+and its complete asset roster. Staged preflight uses `GH_TOKEN` for read-only
+Actions metadata. Historical verification can still bind retained records
+without requiring the Actions artifact to remain online.
+
 The protected Platform promotion producer requires the exact application
 admission and separately authenticated staged and published installed-journey
 reports for that pairing. It must bind both report digests and their workflow

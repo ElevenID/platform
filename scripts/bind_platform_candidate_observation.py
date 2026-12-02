@@ -4,12 +4,17 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 from uuid import UUID
 
-from acquire_platform_candidate import verify_tools
-from publish_platform_candidate import Candidate, OPERATOR, RECEIPT, REPOSITORY, staged_assets
+from acquire_platform_candidate import AnonymousGithub, published_assets, verify_tools
+from publish_platform_candidate import (
+    Candidate, Github, OPERATOR, RECEIPT, REPOSITORY, candidate_artifact_metadata, staged_assets,
+)
 from verify_installer_provenance import local_file
 from verify_product_candidate import read_json, require
 
@@ -37,8 +42,21 @@ def sha256(value) -> bool:
     return isinstance(value, str) and HEX.fullmatch(value) is not None
 
 
+def check_current_origin(phase: str, candidate: Candidate, origin: dict, assets: dict, token: str) -> None:
+    if phase == "staged":
+        metadata = candidate_artifact_metadata(Github(token), candidate)
+        require(origin == {
+            "artifact_id": metadata["id"], "archive_bytes": metadata["size_in_bytes"],
+            "archive_digest": metadata["digest"],
+        }, "staged acquisition differs from current Actions artifact metadata")
+    else:
+        with tempfile.TemporaryDirectory(prefix="platform-binding-origin-") as temporary:
+            actual = published_assets(AnonymousGithub(Path(temporary)), candidate)
+        require(actual == (origin, assets), "published acquisition differs from current immutable release")
+
+
 def bind(*, phase: str, acquisition: Path, acquisition_sha: str, observation: Path,
-         observation_sha: str, candidate: Candidate, gh: Path, cosign: Path) -> dict:
+         observation_sha: str, candidate: Candidate, gh: Path, cosign: Path, check_origin: bool = False, token: str = "") -> dict:
     candidate.validate()
     require(phase in ("staged", "published"), "acquisition phase is invalid")
     acquired = read_record(acquisition / "acquisition.json", acquisition_sha)
@@ -77,6 +95,8 @@ def bind(*, phase: str, acquisition: Path, acquisition_sha: str, observation: Pa
                                   for name, (size, digest) in assets.items()}
             and all(type(entry["bytes"]) is int for entry in acquired["assets"].values()),
             "acquisition assets differ from the authenticated candidate")
+    if check_origin:
+        check_current_origin(phase, candidate, origin, assets, token)
     receipt = read_record(files / RECEIPT, candidate.inputs_sha)
     product = {
         "source_sha": receipt["source_sha"], "release_tag": receipt["release_tag"],
@@ -121,14 +141,17 @@ def main() -> None:
     for name in ("acquisition", "observation", "gh", "cosign"):
         parser.add_argument(f"--{name}", required=True, type=Path)
     parser.add_argument("--inventory-version", choices=(1, 2), default=1, type=int)
+    parser.add_argument("--check-current-origin", action="store_true",
+                        help="compare the retained origin against current GitHub metadata")
     args = parser.parse_args()
     candidate = Candidate(args.tag, args.source, args.run, args.attempt, args.inputs_sha, args.inventory_sha,
                           inventory_version=args.inventory_version)
     try:
         result = bind(phase=args.phase, acquisition=args.acquisition, acquisition_sha=args.acquisition_sha,
                       observation=args.observation, observation_sha=args.observation_sha,
-                      candidate=candidate, gh=args.gh, cosign=args.cosign)
-    except (KeyError, ValueError, OSError, TypeError) as error:
+                      candidate=candidate, gh=args.gh, cosign=args.cosign, check_origin=args.check_current_origin,
+                      token=os.environ.get("GH_TOKEN", "") if args.phase == "staged" and args.check_current_origin else "")
+    except (KeyError, ValueError, OSError, TypeError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Platform candidate evidence binding failed: {error}\n")
     print(json.dumps(result, sort_keys=True))
 
