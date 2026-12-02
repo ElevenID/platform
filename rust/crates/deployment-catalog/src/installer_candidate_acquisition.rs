@@ -88,7 +88,8 @@ impl Context<'_> {
             self.engine,
             at,
         )?;
-        Ok((receipt, release::parse_inventory(self.inventory)?))
+        let inventory = release::parse_inventory_for(self.inventory, &receipt.repository)?;
+        Ok((receipt, inventory))
     }
 }
 fn validate_completion(
