@@ -141,63 +141,61 @@ fn validate_downloaded_platform_product(
     platform_bundle_observation(inventory, directory)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{env, fs, os::unix::fs::PermissionsExt};
+/// Run the native signed-bundle replay without compiling source-backed unit tests.
+#[cfg(feature = "product-replay-test")]
+#[doc(hidden)]
+pub fn replay_signed_application_bundle(
+    assets: &Path,
+    receipt: &Path,
+    digest: &str,
+    gh: &Path,
+    stage: &Path,
+) {
+    use std::{fs, os::unix::fs::PermissionsExt};
 
-    #[test]
-    #[ignore = "requires the CI qualification step's authenticated immutable release and pinned tools"]
-    fn authentic_application_bundle_prepares_without_runtime() {
-        let assets = PathBuf::from(env::var_os("MARTY_OPERATOR_TEST_RELEASE_ASSETS").unwrap());
-        let receipt = PathBuf::from(env::var_os("MARTY_OPERATOR_PRODUCT_INPUTS_DIR").unwrap());
-        let digest = env::var("MARTY_OPERATOR_PRODUCT_INPUTS_SHA256").unwrap();
-        let gh = PathBuf::from(env::var_os("MARTY_OPERATOR_TEST_GH").unwrap());
-        let stage = PathBuf::from(env::var_os("MARTY_OPERATOR_TEST_VERIFIER_STAGE").unwrap());
-        let tools = VerificationTools::new(&stage, &gh).unwrap();
-        let inventory_path = assets.join("installer-inventory.json");
-        let inventory_bytes = read_private_record(&inventory_path).unwrap();
-        let inventory = release::bind_operator_product(
-            &fs::read(receipt.join("operator-product-inputs.json")).unwrap(),
-            &digest,
-            &inventory_bytes,
-        )
+    let tools = VerificationTools::new(stage, gh).unwrap();
+    let inventory_path = assets.join("installer-inventory.json");
+    let inventory_bytes = read_private_record(&inventory_path).unwrap();
+    let inventory = release::bind_operator_product(
+        &fs::read(receipt.join("operator-product-inputs.json")).unwrap(),
+        digest,
+        &inventory_bytes,
+    )
+    .unwrap();
+    assert_eq!(
+        tools
+            .verify_product_asset(&inventory_path, &inventory)
+            .unwrap(),
+        release::sha256(&inventory_bytes)
+    );
+    let output = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(stage)
         .unwrap();
-        assert_eq!(
-            tools
-                .verify_product_asset(&inventory_path, &inventory)
-                .unwrap(),
-            release::sha256(&inventory_bytes)
-        );
-        let output = tempfile::Builder::new()
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in(&stage)
-            .unwrap();
-        for payload in PLATFORM_PRODUCT_PAYLOADS {
-            for suffix in ["", ".sigstore.json", ".provenance.jsonl"] {
-                let name = format!("{payload}{suffix}");
-                fs::copy(assets.join(&name), output.path().join(&name)).unwrap();
-            }
+    for payload in PLATFORM_PRODUCT_PAYLOADS {
+        for suffix in ["", ".sigstore.json", ".provenance.jsonl"] {
+            let name = format!("{payload}{suffix}");
+            fs::copy(assets.join(&name), output.path().join(&name)).unwrap();
         }
-        let observation =
-            validate_downloaded_platform_product(&inventory, &tools, output.path()).unwrap();
-        let retained = platform_bundle_observation(&inventory, output.path()).unwrap();
-        if inventory.release_tag == "v1.1.292" {
-            let bundle = output.path().join("extracted/selfhost-prepared");
-            assert_eq!(
-                validate_platform_ingress(&bundle).unwrap_err(),
-                "platform product cannot render managed ingress: installer ingress template or origin differs from the reviewed contract"
-            );
-        }
+    }
+    let observation =
+        validate_downloaded_platform_product(&inventory, &tools, output.path()).unwrap();
+    let retained = platform_bundle_observation(&inventory, output.path()).unwrap();
+    if inventory.release_tag == "v1.1.292" {
+        let bundle = output.path().join("extracted/selfhost-prepared");
         assert_eq!(
-            serde_json::to_value(observation).unwrap(),
-            serde_json::to_value(&retained).unwrap()
-        );
-        assert_eq!(
-            serde_json::to_value(retained).unwrap()["runtime_observed"],
-            false
+            validate_platform_ingress(&bundle).unwrap_err(),
+            "platform product cannot render managed ingress: installer ingress template or origin differs from the reviewed contract"
         );
     }
+    assert_eq!(
+        serde_json::to_value(observation).unwrap(),
+        serde_json::to_value(&retained).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(retained).unwrap()["runtime_observed"],
+        false
+    );
 }
 
 pub(crate) fn verify_platform_payloads(
