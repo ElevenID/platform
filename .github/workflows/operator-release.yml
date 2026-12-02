@@ -59,6 +59,13 @@ jobs:
           persist-credentials: false
       - name: Select the runner scratch directory
         run: printf 'ROOT=%s/operator-release\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Prepare the static Linux operator toolchain
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup target add --toolchain 1.95.0 x86_64-unknown-linux-musl
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends musl-tools cmake binutils
       - name: Build from the exact authenticated application release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -120,7 +127,7 @@ jobs:
             --cosign "$ROOT/cosign" --gh "$ROOT/gh_2.103.2_linux_amd64/bin/gh" \
             --tag "$PLATFORM_TAG" --source-sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
             --run-attempt "$GITHUB_RUN_ATTEMPT" --product-inputs-sha256 "$PRODUCT_INPUTS_SHA256"
-          "$ROOT/target/release/marty-deploy" verify-platform-operator \
+          "$ROOT/target/x86_64-unknown-linux-musl/release/marty-deploy" verify-platform-operator \
             "$ROOT/subjects" "$ROOT" "$ROOT/gh_2.103.2_linux_amd64/bin/gh" \
             "$GITHUB_SHA" "$PLATFORM_TAG" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$PRODUCT_INPUTS_SHA256" \
             "$ROOT/assets/installer-inventory.json"
