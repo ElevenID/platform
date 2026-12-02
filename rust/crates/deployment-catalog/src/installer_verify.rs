@@ -305,6 +305,12 @@ pub fn verify_platform_release(args: &[String]) -> Result<()> {
                 platform_release_retention::Pairing::Candidate,
             )
         }
+        [mode, installation, stage, gh] if mode == "--observe-installed-candidate" => {
+            let report =
+                platform_release_retention::observe_candidate(Path::new(installation), stage, gh)?;
+            println!("{report}");
+            Ok(())
+        }
         [mode, installation, inputs @ ..] if mode == "--initialize" => {
             platform_release_retention::initialize(Path::new(installation), inputs)
         }
