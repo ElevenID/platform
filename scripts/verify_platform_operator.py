@@ -19,6 +19,7 @@ from verify_product_candidate import read_json, require
 
 INVENTORY = "platform-operator-inventory.json"
 OPERATOR = "marty-deploy-linux-amd64"
+OPERATORS = {"amd64": OPERATOR, "arm64": "marty-deploy-linux-arm64"}
 MAX_OPERATOR = 512 * 1024 * 1024
 MAX_INVENTORY = 16 * 1024
 MAX_SIDECAR = 1024 * 1024
@@ -37,8 +38,8 @@ def require_static_operator(executable: Path, *, architecture: str = "amd64") ->
         raise ValueError("operator release must not require a dynamic loader or shared library")
 
 
-def expected_inventory(operator: Path, *, source_sha: str, tag: str, run_id: int,
-                       run_attempt: int, product_inputs_sha256: str) -> dict:
+def release_identity(*, source_sha: str, tag: str, run_id: int,
+                     run_attempt: int, product_inputs_sha256: str) -> dict:
     require(isinstance(source_sha, str) and re.fullmatch(r"[0-9a-f]{40}", source_sha) is not None,
             "invalid platform source commit")
     require(isinstance(tag, str) and re.fullmatch(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", tag) is not None,
@@ -48,32 +49,59 @@ def expected_inventory(operator: Path, *, source_sha: str, tag: str, run_id: int
     require(isinstance(product_inputs_sha256, str) and re.fullmatch(r"[0-9a-f]{64}", product_inputs_sha256) is not None,
             "an independently selected product input receipt digest is required")
 
-    local_file(operator, private=True, maximum=MAX_OPERATOR)
-    size = operator.stat().st_size
-    with operator.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
     return {
-        "schema": "elevenid.platform-operator-inventory/v1",
         "repository": PLATFORM_OPERATOR_REPOSITORY,
         "source_sha": source_sha,
         "release_tag": tag,
         "build_run_id": run_id,
         "build_run_attempt": run_attempt,
-        "platform": "linux/amd64",
         "product_inputs_sha256": product_inputs_sha256,
-        "operator": {"name": OPERATOR, "size": size, "sha256": digest},
+    }
+
+
+def operator_asset(operator: Path, name: str) -> dict:
+    local_file(operator, private=True, maximum=MAX_OPERATOR)
+    with operator.open("rb") as stream:
+        return {"name": name, "size": operator.stat().st_size,
+                "sha256": hashlib.file_digest(stream, "sha256").hexdigest()}
+
+
+def expected_inventory(operator: Path, *, source_sha: str, tag: str, run_id: int,
+                       run_attempt: int, product_inputs_sha256: str) -> dict:
+    return {
+        "schema": "elevenid.platform-operator-inventory/v1",
+        **release_identity(source_sha=source_sha, tag=tag, run_id=run_id, run_attempt=run_attempt,
+                           product_inputs_sha256=product_inputs_sha256),
+        "platform": "linux/amd64",
+        "operator": operator_asset(operator, OPERATOR),
+    }
+
+
+def expected_dual_inventory(directory: Path, *, source_sha: str, tag: str, run_id: int,
+                            run_attempt: int, product_inputs_sha256: str) -> dict:
+    return {
+        "schema": "elevenid.platform-operator-inventory/v2",
+        **release_identity(source_sha=source_sha, tag=tag, run_id=run_id, run_attempt=run_attempt,
+                           product_inputs_sha256=product_inputs_sha256),
+        "operators": {f"linux/{arch}": operator_asset(directory / name, name)
+                      for arch, name in OPERATORS.items()},
     }
 
 
 def verify_operator(directory: Path, *, source_sha: str, tag: str, run_id: int,
-                    run_attempt: int, product_inputs_sha256: str, gh: Path, cosign: Path) -> dict:
+                    run_attempt: int, product_inputs_sha256: str, gh: Path, cosign: Path,
+                    inventory_version: int = 1) -> dict:
     """The caller supplies the exact platform invocation and authenticated product input digest."""
     require(directory.is_absolute() and directory.is_dir(), "operator staging must be an absolute directory")
     inventory = directory / INVENTORY
-    operator = directory / OPERATOR
+    require(type(inventory_version) is int and inventory_version in (1, 2),
+            "unsupported platform operator inventory version")
+    operators = {"amd64": OPERATOR} if inventory_version == 1 else OPERATORS
     local_file(inventory, private=True, maximum=MAX_INVENTORY)
-    expected = expected_inventory(operator, source_sha=source_sha, tag=tag, run_id=run_id,
-                                  run_attempt=run_attempt, product_inputs_sha256=product_inputs_sha256)
+    identity = dict(source_sha=source_sha, tag=tag, run_id=run_id, run_attempt=run_attempt,
+                    product_inputs_sha256=product_inputs_sha256)
+    expected = (expected_inventory(directory / OPERATOR, **identity) if inventory_version == 1
+                else expected_dual_inventory(directory, **identity))
 
     def authenticate(subject: Path) -> None:
         provenance = subject.with_name(subject.name + ".provenance.jsonl")
@@ -91,8 +119,13 @@ def verify_operator(directory: Path, *, source_sha: str, tag: str, run_id: int,
     require(set(actual) == set(expected) and all(
         actual[key] == value and type(actual[key]) is type(value) for key, value in expected.items()
     ), "platform operator inventory identity or product inputs differ")
-    require(type(actual["operator"]["size"]) is int, "invalid operator size type")
-    authenticate(operator)
+    assets = [actual["operator"]] if inventory_version == 1 else actual["operators"].values()
+    require(all(type(asset["size"]) is int for asset in assets), "invalid operator size type")
+    for arch, name in operators.items():
+        operator = directory / name
+        authenticate(operator)
+        if inventory_version == 2:
+            require_static_operator(operator, architecture=arch)
     return actual
 
 
@@ -104,6 +137,7 @@ def main() -> None:
         parser.add_argument(f"--{name}", required=True)
     for name in ("run-id", "run-attempt"):
         parser.add_argument(f"--{name}", type=int, required=True)
+    parser.add_argument("--inventory-version", type=int, choices=(1, 2), default=1)
     try:
         verify_operator(**vars(parser.parse_args()))
     except (OSError, ValueError) as error:
