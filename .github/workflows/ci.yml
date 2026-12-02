@@ -49,16 +49,27 @@ jobs:
       - name: Test the independent Rust workspace
         run: cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml --workspace
 
+      - name: Resolve the retained application repository for historical fixture downloads
+        id: product-source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repository="$(gh api repositories/1140864197 |
+            python3 scripts/product_package_identity.py --producer-repository ElevenID/marty-ui)"
+          printf 'repository=%s\n' "$repository" >> "$GITHUB_OUTPUT"
       - name: Build the native operator from authenticated product inputs
         env:
           GH_TOKEN: ${{ github.token }}
+          PRODUCT_DOWNLOAD_REPOSITORY: ${{ steps.product-source.outputs.repository }}
         run: |
           set -euo pipefail
           umask 077
           scratch=$(mktemp -d "$RUNNER_TEMP/native-operator.XXXXXX")
           trap 'rm -rf -- "$scratch"' EXIT
           mkdir "$scratch/assets"
-          gh release download v1.1.292 --repo ElevenID/marty-ui --dir "$scratch/assets" \
+          test "$(gh release view v1.1.292 --repo "$PRODUCT_DOWNLOAD_REPOSITORY" --json isImmutable --jq .isImmutable)" = true
+          gh release download v1.1.292 --repo "$PRODUCT_DOWNLOAD_REPOSITORY" --dir "$scratch/assets" \
             --pattern 'install.sh*' --pattern 'installer-inventory.json*' \
             --pattern 'marty-deploy-linux-amd64*' --pattern 'prepared-selfhost-bundle.zip*' \
             --pattern 'prepared-selfhost-images.json*'
@@ -83,7 +94,7 @@ jobs:
       - name: Check out the pinned application bundle inputs
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          repository: ElevenID/marty-ui
+          repository: ${{ steps.product-source.outputs.repository }}
           ref: c31f35aa3cef6c3665d3bc22576520fa8aeca6d3
           path: product-inputs
           persist-credentials: false
