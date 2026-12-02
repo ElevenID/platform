@@ -355,7 +355,8 @@ main() (
         verify "$promotion" installer-promote.yml "$promotion_source" "$promotion_run" "$promotion_attempt" "$platform_repo"
 
         signed_download "$platform_base/$platform_version/platform-operator-inventory.json" "$operator_inventory" 16384
-        [ "$(digest "$operator_inventory")" = "$("$jq" -er '.operator_inventory_sha256' "$promotion")" ] ||
+        operator_inventory_sha=$("$jq" -er '.operator_inventory_sha256' "$promotion")
+        [ "$(digest "$operator_inventory")" = "$operator_inventory_sha" ] ||
             fail 'Platform inventory differs from its admission'
         "$jq" -e --arg tag "$platform_version" --arg asset "$operator_asset" '
             .schema == "elevenid.platform-operator-inventory/v1" and .repository == "ElevenID/platform"
@@ -401,10 +402,11 @@ main() (
             fail 'Application admission differs from the signed platform pairing'
         "$jq" -e --arg repository "$product_repo" --arg tag "$product_tag" --arg source "$product_source" \
             --arg sha "$product_inventory_sha" --argjson run "$product_run" --argjson attempt "$product_attempt" \
-            --arg schema "$product_admission_schema" '
+            --arg schema "$product_admission_schema" --arg operator_inventory_sha "$operator_inventory_sha" '
             .schema == $schema and .repository == $repository
             and .release_tag == $tag and .source_sha == $source and .status == "accepted"
-            and (if $schema == "elevenid.installer-admission/v1" then .platform == "linux/amd64" else true end)
+            and (if $schema == "elevenid.installer-admission/v1" then .platform == "linux/amd64"
+                 else .platform_operator_inventory_sha256 == $operator_inventory_sha end)
             and .inventory_sha256 == $sha
             and .build_run_id == $run and .build_run_attempt == $attempt
         ' "$product_admission" >/dev/null || fail 'Application admission does not match the selected product'
