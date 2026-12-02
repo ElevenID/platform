@@ -61,7 +61,7 @@ def assert_connected(reader):
     assert "-p marty-selfhost-bundle --features product-integration" in workflow
     assert 'export MARTY_SELFHOST_BUNDLE_TEST_COMPOSE="$RUNNER_TEMP/compose-render-v5.4.0"' in workflow
     assert 'export MARTY_SELFHOST_BUNDLE_TEST_REPO="$GITHUB_WORKSPACE/product-inputs"' in workflow
-    assert "install-compose-renderer.sh" in workflow
+    assert "          bash scripts/ci/install-compose-renderer.sh\n" in workflow
 
 
 def test_actual_extracted_runtime_model_is_mandatory():
@@ -81,6 +81,7 @@ def test_actual_extracted_runtime_model_is_mandatory():
         "no-extracted",
         "pin",
         "export",
+        "external-renderer",
         "workspace",
     ],
 )
@@ -109,6 +110,11 @@ def test_disconnected_or_weakened_runtime_model_gate_refuses(fault):
                 if fault == key:
                     return compact(source).replace(compact(original), "absent")
         if name == ".github/workflows/ci.yml":
+            if fault == "external-renderer":
+                return source.replace(
+                    "bash scripts/ci/install-compose-renderer.sh",
+                    "bash product-inputs/scripts/ci/install-compose-renderer.sh",
+                )
             if fault == "export":
                 return source.replace(
                     "export MARTY_SELFHOST_BUNDLE_TEST_COMPOSE=", "export ABSENT="
