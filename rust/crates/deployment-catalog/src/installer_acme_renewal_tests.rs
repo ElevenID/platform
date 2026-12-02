@@ -445,7 +445,7 @@ fn retry_after_success_and_failure_preserve_server_lower_bounds() {
 #[test]
 fn certificate_identifier_uses_der_integer_contents_with_leading_zero() {
     let mut leaf = Certificate::from_pem(include_bytes!(concat!(
-        env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+        env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/selfhost_ca_issuer_public.pem"
     )))
     .unwrap();
