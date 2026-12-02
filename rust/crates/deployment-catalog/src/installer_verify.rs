@@ -38,6 +38,11 @@ pub(crate) fn parse_bound_product_inventory(
 ) -> Result<release::Inventory> {
     let inventory = if journal.platform_selection_sha256().is_some() {
         release::parse_platform_product_inventory(bytes)?
+    } else if matches!(
+        journal.execution_scope(),
+        crate::installer_state::ExecutionScope::CandidateTest(_)
+    ) {
+        release::parse_nightly_inventory(bytes)?
     } else {
         release::parse_inventory(bytes)?
     };

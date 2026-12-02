@@ -679,6 +679,16 @@ pub(crate) fn parse_platform_product_inventory(bytes: &[u8]) -> Result<Inventory
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn parse_nightly_inventory(bytes: &[u8]) -> Result<Inventory> {
+    let inventory = parse_platform_product_inventory(bytes)?;
+    require(
+        release_tier(&inventory.release_tag)? == "nightly",
+        "candidate testing requires a nightly release",
+    )?;
+    Ok(inventory)
+}
+
 pub(crate) fn parse_inventory_for(bytes: &[u8], repository: &str) -> Result<Inventory> {
     let inv: Inventory = typed(decode(bytes, MAX_RECORD)?)?;
     require(
@@ -1057,6 +1067,27 @@ mod tests {
                 json!({"path": path, "sha256": "e".repeat(64), "size": 20})
             }).collect::<Vec<_>>(),
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nightly_candidate_inventory_requires_an_approved_application_repository() {
+        let mut record = inventory();
+        for producer in [REPOSITORY, APPLICATION_REPOSITORY] {
+            record["repository"] = json!(producer);
+            assert_eq!(
+                parse_nightly_inventory(&bytes(&record)).unwrap().repository,
+                producer
+            );
+        }
+        record["repository"] = json!(PLATFORM_REPOSITORY);
+        assert!(parse_nightly_inventory(&bytes(&record)).is_err());
+
+        for producer in [REPOSITORY, APPLICATION_REPOSITORY] {
+            record["repository"] = json!(producer);
+            record["release_tag"] = json!("v1.2.3");
+            assert!(parse_nightly_inventory(&bytes(&record)).is_err());
+        }
     }
 
     #[test]
