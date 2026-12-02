@@ -88,3 +88,29 @@ def test_missing_or_inconsistent_staged_evidence_is_refused(stage, monkeypatch, 
         (directory / "install.sh.sigstore.json").unlink()
     with pytest.raises(ValueError):
         stable.verify_release(directory, **args)
+
+
+def test_nightly_signer_selection_does_not_change_stable_admission(stage, monkeypatch):
+    directory, inventory, args = stage
+    tag = "v1.2.3-nightly.20261202.41"
+    lock_path = directory / "prepared-selfhost-images.json"
+    lock = json.loads(lock_path.read_bytes())
+    lock["release"] = "marty-ui@" + tag[1:]
+    locked_bytes = json.dumps(lock).encode()
+    lock_path.write_bytes(locked_bytes)
+    inventory["release_tag"] = tag
+    entry = next(item for item in inventory["artifacts"] if item["name"] == lock_path.name)
+    entry.update(size=len(locked_bytes), sha256=hashlib.sha256(locked_bytes).hexdigest())
+    (directory / stable.INVENTORY).write_text(json.dumps(inventory), encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(stable, "verify_subject", lambda *_args, **options: calls.append(options))
+    with pytest.raises(ValueError, match="stable release tag"):
+        stable.verify_release(directory, **{**args, "tag": tag})
+    with pytest.raises(ValueError, match="nightly release tag"):
+        stable.verify_nightly_release(directory, **args)
+    with pytest.raises(ValueError):
+        stable.verify_nightly_release(directory, **{**args, "tag": "v1.2.3-nightly.20260230.41"})
+    assert calls == []
+    assert stable.verify_nightly_release(directory, **{**args, "tag": tag}) == inventory
+    assert len(calls) == 5
+    assert all(options["workflow"] == stable.NIGHTLY_WORKFLOW for options in calls)
