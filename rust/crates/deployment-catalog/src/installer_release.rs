@@ -1090,7 +1090,7 @@ mod tests {
             "build_run_attempt": inventory["build_run_attempt"],
             "inventory_sha256": sha256(inventory_bytes),
             "bundle_sha256": "d".repeat(64),
-            "inputs": PRODUCT_INPUT_PATHS.iter().map(|path| {
+            "inputs": operator_product_inputs::PRODUCT_INPUT_PATHS.iter().map(|path| {
                 json!({"path": path, "sha256": "e".repeat(64), "size": 20})
             }).collect::<Vec<_>>(),
         })
@@ -1154,6 +1154,43 @@ mod tests {
             let incorrect = bytes(&receipt);
             assert!(
                 bind_operator_product(&incorrect, &sha256(&incorrect), &wrong_subject).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn bootstrap_contract_does_not_change_the_receipt_inventory_format() {
+        for independent in [false, true] {
+            let mut inventory = inventory();
+            inventory["release_tag"] = json!("v1.2.3");
+            if independent {
+                inventory["schema"] = json!(OPERATOR_PRODUCT_INVENTORY_SCHEMA);
+                inventory["artifacts"].as_array_mut().unwrap().drain(..2);
+            }
+            let inventory_bytes = bytes(&inventory);
+            let mut receipt = operator_receipt(&inventory, &inventory_bytes);
+            if independent {
+                receipt["schema"] = json!(OPERATOR_PRODUCT_RECEIPT_V2);
+            }
+            let bootstrap = json!({
+                "path": KUBERNETES_BOOTSTRAP_REQUIRED, "sha256": "a".repeat(64), "size": 23
+            });
+            receipt["inputs"]
+                .as_array_mut()
+                .unwrap()
+                .push(bootstrap.clone());
+            let selected = bytes(&receipt);
+            assert!(bind_operator_product(&selected, &sha256(&selected), &inventory_bytes).is_ok());
+
+            let mut changed = receipt.clone();
+            changed["inputs"].as_array_mut().unwrap()[0]["path"] = json!("unexpected.json");
+            let changed = bytes(&changed);
+            assert!(bind_operator_product(&changed, &sha256(&changed), &inventory_bytes).is_err());
+
+            receipt["inputs"].as_array_mut().unwrap()[0] = bootstrap;
+            let duplicated = bytes(&receipt);
+            assert!(
+                bind_operator_product(&duplicated, &sha256(&duplicated), &inventory_bytes).is_err()
             );
         }
     }
