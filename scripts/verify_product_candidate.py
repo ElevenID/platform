@@ -199,6 +199,8 @@ def verify(archive: Path, checksum: Path, product: str, run_id: str,
             "console composition boundary changed")
     return {
         "schema": "marty.product-candidate-payload-verification/v1",
+        **({"producer_repository": producer_repository}
+           if producer_repository != LEGACY_PRODUCT_REPOSITORY else {}),
         "product": product,
         "version": version,
         "source_sha": source_sha,

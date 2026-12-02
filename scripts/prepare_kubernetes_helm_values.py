@@ -163,6 +163,37 @@ def _images(inventory: dict) -> dict[str, str]:
     return images
 
 
+def authenticate_inputs(*, assets: Path, runtime_source_sha: str, release_tag: str,
+                        build_run_id: int, build_run_attempt: int, gh: Path, cosign: Path,
+                        producer_repository: str = REPOSITORY) -> tuple[dict, bytes]:
+    require(os.name == "posix" and os.uname().sysname == "Linux"
+            and os.uname().machine == "x86_64", "Linux amd64 file handling is required")
+    # Reuse the same bounded, single-link, caller-private file checks and verifier
+    # executable trust anchors as the installer candidate transport.
+    observed = {}
+    for name in (INVENTORY, *ARTIFACT_LIMITS):
+        for suffix in ("", ".sigstore.json", ".provenance.jsonl"):
+            maximum = PROOF_LIMIT if suffix else RECORD_LIMIT if name == INVENTORY else ARTIFACT_LIMITS[name]
+            path = assets / (name + suffix)
+            observed[path] = private_file(path, maximum)
+    for name, path in (("gh", gh), ("cosign", cosign)):
+        actual = private_file(path, TOOLS[name][1], executable=True)
+        require(actual == TOOLS[name], "verifier trust anchor differs")
+        observed[path] = actual
+
+    inventory_bytes = (assets / INVENTORY).read_bytes()
+    verifier = verify_release if re.fullmatch(STABLE_TAG, release_tag) else verify_nightly_release
+    inventory = verifier(assets, source_sha=runtime_source_sha, tag=release_tag,
+                         run_id=build_run_id, run_attempt=build_run_attempt, gh=gh, cosign=cosign,
+                         producer_repository=producer_repository)
+    for path, before in observed.items():
+        require(private_file(path, before[1], executable=path in (gh, cosign)) == before,
+                        "verified installer evidence or tool changed")
+
+    require((assets / INVENTORY).read_bytes() == inventory_bytes, "verified installer inventory changed")
+    return inventory, inventory_bytes
+
+
 def prepare(*, assets: Path, runtime_source_sha: str, release_tag: str,
             build_run_id: int, build_run_attempt: int, chart_source_sha: str,
             gh: Path, cosign: Path, output: Path, openbao_output: Path,
@@ -182,24 +213,11 @@ def prepare(*, assets: Path, runtime_source_sha: str, release_tag: str,
                         "absolute Helm values output paths are required")
         require(not path.exists() and not path.is_symlink(), "Helm values output already exists")
 
-    # Reuse the same bounded, single-link, caller-private file checks and verifier
-    # executable trust anchors as the installer candidate transport.
-    observed = {}
-    for name in (INVENTORY, *ARTIFACT_LIMITS):
-        for suffix in ("", ".sigstore.json", ".provenance.jsonl"):
-            maximum = PROOF_LIMIT if suffix else RECORD_LIMIT if name == INVENTORY else ARTIFACT_LIMITS[name]
-            path = assets / (name + suffix)
-            observed[path] = private_file(path, maximum)
-    for name, path in (("gh", gh), ("cosign", cosign)):
-        actual = private_file(path, TOOLS[name][1], executable=True)
-        require(actual == TOOLS[name], "verifier trust anchor differs")
-        observed[path] = actual
-
-    inventory_bytes = (assets / INVENTORY).read_bytes()
-    verifier = verify_release if re.fullmatch(STABLE_TAG, release_tag) else verify_nightly_release
-    inventory = verifier(assets, source_sha=runtime_source_sha, tag=release_tag,
-                         run_id=build_run_id, run_attempt=build_run_attempt, gh=gh, cosign=cosign,
-                         producer_repository=producer_repository)
+    inventory, inventory_bytes = authenticate_inputs(
+        assets=assets, runtime_source_sha=runtime_source_sha, release_tag=release_tag,
+        build_run_id=build_run_id, build_run_attempt=build_run_attempt, gh=gh, cosign=cosign,
+        producer_repository=producer_repository,
+    )
     images = _images(inventory)
     upstream = {}
     for service, repository in UPSTREAM_IMAGES.items():
@@ -208,12 +226,6 @@ def prepare(*, assets: Path, runtime_source_sha: str, release_tag: str,
             re.escape(repository) + r"@sha256:[0-9a-f]{64}", reference) is not None,
             f"installer infrastructure image {service} is missing or has a different repository")
         upstream[service] = {"image": reference}
-
-    for path, before in observed.items():
-        require(private_file(path, before[1], executable=path in (gh, cosign)) == before,
-                        "verified installer evidence or tool changed")
-
-    require((assets / INVENTORY).read_bytes() == inventory_bytes, "verified installer inventory changed")
 
     values = {
         "images": images,

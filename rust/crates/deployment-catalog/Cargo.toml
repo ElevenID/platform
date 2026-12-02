@@ -11,6 +11,8 @@ publish = false
 default = []
 # Only the opted-in fresh installer harness can create this unsigned scope.
 installer-development = []
+# Build the signed product replay target independently of source-backed unit tests.
+product-replay-test = []
 
 [dependencies]
 async-trait.workspace = true
@@ -47,6 +49,11 @@ rcgen.workspace = true
 [[bin]]
 name = "marty-deploy"
 path = "src/main.rs"
+
+[[test]]
+name = "signed_product_replay"
+path = "tests/signed_product_replay.rs"
+required-features = ["product-replay-test"]
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
