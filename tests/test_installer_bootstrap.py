@@ -354,12 +354,13 @@ curl() {
 @pytest.mark.parametrize("platform", ["darwin/arm64", "linux/arm64", "windows/amd64"])
 def test_admission_must_match_selected_platform(platform):
     source = SCRIPT.read_text()
-    match = re.search(r'--arg tag "\$version" --arg platform "\$platform" \'([^\']*)\' "\$stage/admission.json"', source, re.S)
+    match = re.search(r'--arg tag "\$version" --arg platform "\$platform" --arg repository "\$repo" \'([^\']*)\' "\$stage/admission.json"', source, re.S)
     assert match
     record = dict(schema="elevenid.installer-admission/v1", repository="ElevenID/marty-ui",
                   release_tag="v1.2.3", platform="linux/amd64", status="accepted",
                   operator_sha256="a" * 64, inventory_sha256="b" * 64)
-    command = ["jq", "-e", "--arg", "tag", "v1.2.3", "--arg", "platform", "linux/amd64", match[1]]
+    command = ["jq", "-e", "--arg", "tag", "v1.2.3", "--arg", "platform", "linux/amd64",
+               "--arg", "repository", "ElevenID/marty-ui", match[1]]
     def check():
         return subprocess.run(command, input=json.dumps(record), text=True,
                               capture_output=True, timeout=10).returncode
@@ -700,20 +701,21 @@ verify() {{ printf '%s %s %s %s %s\\n' "${{1##*/}}" "$2" "$3" "$4" "$5:$6"; }}
     assert (stage / "marty-deploy").stat().st_mode & 0o777 == 0o700
 
 
+@pytest.mark.parametrize("repository", ["ElevenID/marty-ui", "ElevenID/application"])
 @pytest.mark.skipif(shutil.which("jq") is None, reason="requires jq for actual bootstrap JSON policy")
 @pytest.mark.parametrize("field,value", [
     ("channel", "stable"), ("generation", 0), ("generation", True),
     ("repository", "attacker/marty-ui"), ("admission_sha256", "bad"),
     ("expires_at", 1), ("issued_at", 9999999999), ("expires_at", 9999999999),
 ])
-def test_actual_bootstrap_channel_policy_rejects_stale_or_wrong_metadata(field, value):
+def test_actual_bootstrap_channel_policy_rejects_stale_or_wrong_metadata(field, value, repository):
     source = SCRIPT.read_text()
-    match = re.search(r'--arg channel "\$channel" \'([^\']*)\' "\$stage/channel.json"', source, re.S)
+    match = re.search(r'--arg channel "\$channel" --arg repository "\$repo" \'([^\']*)\' "\$stage/channel.json"', source, re.S)
     assert match
-    record = dict(schema="elevenid.installer-channel/v1", repository="ElevenID/marty-ui",
+    record = dict(schema="elevenid.installer-channel/v1", repository=repository,
                   channel="nightly", generation=1, admission_sha256="a" * 64,
                   issued_at=int(time.time()) - 60, expires_at=int(time.time()) + 300)
-    command = ["jq", "-e", "--arg", "channel", "nightly", match[1]]
+    command = ["jq", "-e", "--arg", "channel", "nightly", "--arg", "repository", repository, match[1]]
     def check():
         return subprocess.run(command, input=json.dumps(record), text=True,
                               capture_output=True, timeout=10).returncode
@@ -740,20 +742,22 @@ version='{version}'
     assert (result.returncode == 0) == accepted
 
 @pytest.mark.skipif(os.name != "posix" or shutil.which("jq") is None, reason="actual Linux shell and jq routing")
+@pytest.mark.parametrize("repository", ["ElevenID/marty-ui", "ElevenID/application"])
 @pytest.mark.parametrize("change,accepted", [
     ("none", True), ("pointer-race", False), ("digest", False), ("generation", False),
     ("channel", False), ("extra", False), ("boolean-generation", False),
-    ("unsafe-integer", False), ("url", False),
+    ("unsafe-integer", False), ("url", False), ("repository", False),
 ])
-def test_channel_pointer_resolves_immutable_metadata_and_refuses_races(tmp_path, change, accepted):
+def test_channel_pointer_resolves_immutable_metadata_and_refuses_races(tmp_path, change, accepted, repository):
     source=SCRIPT.read_text()
     helpers=source[source.index('    select_channel() {'):source.index('    if [ -z "$version" ]; then')]
     channel=json.dumps(dict(generation=7)).encode()
-    pointer=dict(schema="elevenid.installer-channel-pointer/v1", repository="ElevenID/marty-ui",
+    pointer=dict(schema="elevenid.installer-channel-pointer/v1", repository=repository,
                  channel="nightly", generation=7, record_sha256=hashlib.sha256(channel).hexdigest())
     if change=="digest": pointer["record_sha256"]="0"*64
     if change=="generation": pointer["generation"]=8
     if change=="channel": pointer["channel"]="stable"
+    if change=="repository": pointer["repository"]="ElevenID/website"
     if change=="extra": pointer["extra"]=True
     if change=="boolean-generation": pointer["generation"]=True
     if change=="unsafe-integer": pointer["generation"]=9007199254740992
@@ -791,8 +795,77 @@ recheck_channel_pointer
     result=run(source=script)
     assert (result.returncode==0)==accepted, result.stderr
     if accepted:
-        assert result.stdout.strip()=="https://github.com/ElevenID/marty-ui/releases/download/installer-channel-nightly-7/installer-channel.json"
+        assert result.stdout.strip()==f"https://github.com/{repository}/releases/download/installer-channel-nightly-7/installer-channel.json"
     if change=="pointer-race": assert "Channel changed during download" in result.stderr
+
+
+@pytest.mark.skipif(os.name != "posix" or shutil.which("jq") is None, reason="actual Linux shell and jq routing")
+@pytest.mark.parametrize("repository", ["ElevenID/marty-ui", "ElevenID/application"])
+@pytest.mark.parametrize("mixed_signer", [False, True])
+def test_channel_selection_binds_admission_and_operator_to_one_signer(tmp_path, repository, mixed_signer):
+    source = SCRIPT.read_text()
+    flow = source.split("    recheck_channel_pointer() {", 1)[1].split('    chmod 700 "$stage/marty-deploy"', 1)[0]
+    flow = flow.split("    if [ -z \"$version\" ]; then", 1)[1]
+    flow = '    if [ -z "$version" ]; then' + flow
+    operator = b"fixture operator"
+    (tmp_path / "operator").write_bytes(operator)
+    source_sha = "a" * 40
+    admission_repository = repository
+    if mixed_signer:
+        admission_repository = "ElevenID/application" if repository == "ElevenID/marty-ui" else "ElevenID/marty-ui"
+    admission = json.dumps(dict(schema="elevenid.installer-admission/v1", repository=admission_repository,
+        source_sha=source_sha, promotion_source_sha="b" * 40, release_tag="v1.2.3", platform="linux/amd64",
+        status="accepted", operator_sha256=hashlib.sha256(operator).hexdigest(), inventory_sha256="c" * 64,
+        promotion_run_id=11, promotion_run_attempt=1, build_run_id=22, build_run_attempt=1)).encode()
+    (tmp_path / "admission").write_bytes(admission)
+    stamp = int(time.time())
+    (tmp_path / "channel").write_text(json.dumps(dict(schema="elevenid.installer-channel/v1", repository=repository,
+        source_sha=source_sha, promotion_source_sha="d" * 40, release_tag="v1.2.3", channel="stable",
+        generation=1, admission_sha256=hashlib.sha256(admission).hexdigest(), promotion_run_id=12,
+        promotion_run_attempt=1, issued_at=stamp - 60, expires_at=stamp + 300)))
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    q = shlex.quote
+    script = f"""set -eu
+stage={q(str(stage))}
+fixtures={q(str(tmp_path))}
+jq={q(shutil.which("jq"))}
+expected={q(repository)}
+channel=stable
+version=
+platform=linux/amd64
+operator_asset=marty-deploy-linux-amd64
+fail() {{ echo "$*" >&2; exit 1; }}
+digest() {{ sha256sum < "$1" | cut -d ' ' -f 1; }}
+select_channel() {{
+    repo=$expected
+    base="https://github.com/$repo/releases/download"
+    cp "$fixtures/channel" "$stage/channel.json"
+}}
+recheck_channel_pointer() {{ echo checked-pointer; }}
+run_field() {{ "$jq" -er --arg key "$2" '.[$key]' "$1"; }}
+signed_download() {{
+    case "$1" in
+        "$base"/installer-admission-v1.2.3/installer-admission.json) cp "$fixtures/admission" "$2" ;;
+        "$base"/v1.2.3/marty-deploy-linux-amd64) cp "$fixtures/operator" "$2" ;;
+        *) exit 91 ;;
+    esac
+}}
+verify() {{
+    [ "$6" = "$expected" ] || exit 92
+    printf '%s:%s:%s\\n' "${{1##*/}}" "$2" "$6"
+}}
+{flow}
+"""
+    result = run(source=script)
+    if mixed_signer:
+        assert result.returncode != 0
+        assert "marty-deploy:" not in result.stdout and "checked-pointer" not in result.stdout
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines() == [f"channel.json:installer-promote.yml:{repository}",
+            f"admission.json:installer-promote.yml:{repository}", f"marty-deploy:cd.yml:{repository}",
+            "checked-pointer"]
 
 
 def test_version_admission_uses_separate_metadata_release_without_changing_payload_location():
