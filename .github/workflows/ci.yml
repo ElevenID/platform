@@ -126,11 +126,11 @@ jobs:
             --pattern 'install.sh*' --pattern 'marty-deploy-linux-amd64*' --pattern 'prepared-selfhost-images.json*'
           chmod 600 "$nightly"/*
           python3 scripts/qualify_native_operator.py --directory "$scratch/assets" \
-            --test-feature-release-dir "$nightly" \
+            --amd64-tests --test-feature-release-dir "$nightly" \
+            --test-packager-source-dir "$scratch/product-inputs" \
             --target-dir "$scratch/target" --cosign "$scratch/cosign" \
             --gh "$scratch/gh_2.103.2_linux_amd64/bin/gh" --tag v1.1.292 \
-            --source-sha ab8c96626100418f8a88a883380e807a575fbe16 --run-id 44026007182 --run-attempt 1 \
-            --test-product-repo "$scratch/product-inputs"
+            --source-sha ab8c96626100418f8a88a883380e807a575fbe16 --run-id 44026007182 --run-attempt 1
       - name: Qualify the platform packager with the application inputs
         run: |
           set -euo pipefail

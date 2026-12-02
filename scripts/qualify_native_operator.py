@@ -113,8 +113,8 @@ def qualify(args: argparse.Namespace) -> str:
             raise ValueError("operator arm64 smoke requires native Linux arm64")
         static_target = ARM64_TARGET
     if release:
-        if args.test_product_repo is not None:
-            raise ValueError("release preparation and product-fixture tests require separate invocations")
+        if args.amd64_tests:
+            raise ValueError("release preparation and amd64 tests require separate invocations")
         architecture, machine, static_target = (
             ("arm64", "aarch64", ARM64_TARGET) if args.arm64_release_member
             else ("amd64", "x86_64", RELEASE_TARGET)
@@ -163,6 +163,8 @@ def qualify(args: argparse.Namespace) -> str:
             identity = subprocess.check_output([str(executable), "--build-identity"], cwd=scratch, text=True)
             if identity != "unknown:unreleased\n":
                 raise ValueError("operator arm64 smoke binary must have an unreleased build identity")
+            subprocess.run([*cargo, "test", *build_options, "--test", "frozen_cli"],
+                           cwd=ROOT, env=env, check=True)
         expected = json.loads((ROOT / "contracts/deployment-catalog-cli-help.json").read_bytes())
         for command in ("root", "kubernetes-application-token-contract"):
             arguments = [] if command == "root" else [command]
@@ -184,7 +186,7 @@ def qualify(args: argparse.Namespace) -> str:
                 inventory = expected_inventory(output / OPERATOR, **selection)
                 with (output / INVENTORY).open("x", encoding="utf-8", newline="\n") as stream:
                     stream.write(json.dumps(inventory, sort_keys=True) + "\n")
-        if args.arm64_smoke or args.test_product_repo is not None:
+        if args.arm64_smoke or args.amd64_tests:
             env.update(
                 MARTY_OPERATOR_TEST_RELEASE_ASSETS=str(args.directory.resolve(strict=True)),
                 MARTY_OPERATOR_TEST_GH=str(args.gh.resolve(strict=True)),
@@ -195,42 +197,35 @@ def qualify(args: argparse.Namespace) -> str:
                  "--test", "signed_product_replay", "--", "--ignored"],
                 cwd=ROOT, env=env, check=True,
             )
-        if args.test_product_repo is not None and not args.arm64_smoke:
-            product = args.test_product_repo.resolve(strict=True)
-            if not (product / "deploy-config/catalog/services.json").is_file():
-                raise ValueError("operator test fixtures require a product root with its service catalog")
-            env["MARTY_OPERATOR_TEST_PRODUCT_REPO"] = str(product)
+        if args.amd64_tests:
             compose_fixtures = Path(scratch) / "signed-acme-fixtures"
             stage_acme_fixtures(args.directory / BUNDLE, product_receipt["bundle_sha256"], compose_fixtures)
             env[ACME_FIXTURE_ENV] = str(compose_fixtures)
-            if args.test_feature_release_dir is not None:
-                feature_fixtures = Path(scratch) / "signed-feature-fixtures"
-                stage_feature_fixtures(args.test_feature_release_dir, feature_fixtures, gh=args.gh, cosign=args.cosign)
-                env[FEATURE_FIXTURE_ENV] = str(feature_fixtures)
-                nightly_inputs = Path(scratch) / "nightly-environment-inputs"
-                stage_nightly_test_inputs(
-                    args.test_feature_release_dir, nightly_inputs, source_sha=FEATURE_FIXTURE_SOURCE,
-                    tag=FEATURE_FIXTURE_TAG, run_id=FEATURE_FIXTURE_RUN, run_attempt=FEATURE_FIXTURE_ATTEMPT,
-                    gh=args.gh, cosign=args.cosign,
-                )
-                subprocess.run(
-                    [*cargo, "test", *build_options, "--lib", "--",
-                     "installer_application_env::tests",
-                     "installer_settings::tests::selected_public_values_reach_canonical_environment_and_survive_generation_selection"],
-                    cwd=ROOT, check=True, env={
-                        **env,
-                        "MARTY_OPERATOR_PRODUCT_INPUTS_DIR": str(nightly_inputs),
-                        "MARTY_OPERATOR_PRODUCT_INPUTS_SHA256": hashlib.sha256(
-                            (nightly_inputs / RECEIPT).read_bytes()).hexdigest(),
-                    },
-                )
+            feature_fixtures = Path(scratch) / "signed-feature-fixtures"
+            stage_feature_fixtures(args.test_feature_release_dir, feature_fixtures, gh=args.gh, cosign=args.cosign)
+            env[FEATURE_FIXTURE_ENV] = str(feature_fixtures)
+            nightly_inputs = Path(scratch) / "nightly-environment-inputs"
+            stage_nightly_test_inputs(
+                args.test_feature_release_dir, nightly_inputs, source_sha=FEATURE_FIXTURE_SOURCE,
+                tag=FEATURE_FIXTURE_TAG, run_id=FEATURE_FIXTURE_RUN, run_attempt=FEATURE_FIXTURE_ATTEMPT,
+                gh=args.gh, cosign=args.cosign,
+            )
+            subprocess.run(
+                [*cargo, "test", *build_options, "--lib", "--",
+                 "installer_application_env::tests",
+                 "installer_settings::tests::selected_public_values_reach_canonical_environment_and_survive_generation_selection"],
+                cwd=ROOT, check=True, env={
+                    **env,
+                    "MARTY_OPERATOR_PRODUCT_INPUTS_DIR": str(nightly_inputs),
+                    "MARTY_OPERATOR_PRODUCT_INPUTS_SHA256": hashlib.sha256(
+                        (nightly_inputs / RECEIPT).read_bytes()).hexdigest(),
+                },
+            )
             recovery_build = Path(scratch) / "recovery-test-artifacts.json"
-            recovery_env = env.copy()
-            recovery_env.pop("MARTY_OPERATOR_TEST_PRODUCT_REPO")
             with recovery_build.open("x", encoding="utf-8") as records:
                 subprocess.run(
                     [*cargo, "test", *build_options, "--lib", "--no-run", "--message-format=json"],
-                    cwd=ROOT, env=recovery_env, stdout=records, check=True,
+                    cwd=ROOT, env=env, stdout=records, check=True,
                 )
             subprocess.run(
                 ["bash", str(ROOT / "scripts/ci/qualify-installer-recovery-fixtures.sh"),
@@ -255,7 +250,8 @@ def qualify(args: argparse.Namespace) -> str:
                 cwd=ROOT, env=env, check=True,
             )
             subprocess.run(
-                ["bash", str(ROOT / "scripts/ci/qualify-installer-compose-model.sh"), str(target)],
+                ["bash", str(ROOT / "scripts/ci/qualify-installer-compose-model.sh"), str(target),
+                 str(args.test_packager_source_dir.resolve(strict=True))],
                 cwd=ROOT, env={**env, "RUNNER_TEMP": scratch}, check=True,
             )
     return receipt_digest
@@ -265,8 +261,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("directory", "target-dir", "gh", "cosign"):
         parser.add_argument(f"--{flag}", type=Path, required=True)
-    parser.add_argument("--test-product-repo", type=Path, help="compile and run tests with a pinned product fixture checkout")
-    parser.add_argument("--arm64-smoke", action="store_true", help="qualify an unreleased static native arm64 binary")
+    lanes = parser.add_mutually_exclusive_group()
+    lanes.add_argument("--amd64-tests", action="store_true", help="run the native amd64 fixture suites")
+    lanes.add_argument("--arm64-smoke", action="store_true", help="qualify an unreleased static native arm64 binary")
     parser.add_argument("--release-dir", type=Path, help="prepare a new directory of unsigned release subjects")
     parser.add_argument("--arm64-release-member", action="store_true",
                         help="prepare just the native arm64 member and verified product receipt")
@@ -281,10 +278,15 @@ def main() -> None:
     parser.add_argument("--producer-repository", choices=PRODUCER_REPOSITORIES, default=REPOSITORY)
     parser.add_argument("--test-feature-release-dir", type=Path,
                         help="use the pinned signed nightly for amd64 feature-profile fixtures")
+    parser.add_argument("--test-packager-source-dir", type=Path,
+                        help="use the pinned source subset for the amd64 Compose packager tests")
     args = parser.parse_args()
-    if args.test_feature_release_dir is not None and (
-            args.test_product_repo is None or args.arm64_smoke or args.release_dir is not None):
-        parser.error("signed feature fixtures require the amd64 product fixture lane")
+    if args.amd64_tests != (args.test_feature_release_dir is not None):
+        parser.error("the amd64 fixture suite requires its pinned signed nightly")
+    if args.amd64_tests != (args.test_packager_source_dir is not None):
+        parser.error("the amd64 fixture suite requires its pinned packager source subset")
+    if args.amd64_tests and args.release_dir is not None:
+        parser.error("release preparation and amd64 tests require separate invocations")
     release = (args.release_dir, args.platform_source_sha, args.platform_tag,
                args.platform_run_id, args.platform_run_attempt)
     if any(value is not None for value in release) and any(value is None for value in release):
