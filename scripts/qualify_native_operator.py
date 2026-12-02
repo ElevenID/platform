@@ -124,11 +124,13 @@ def qualify(args: argparse.Namespace) -> str:
                     [*cargo, "test", *build_options, "--no-run", "--message-format=json"],
                     cwd=ROOT, env=env, stdout=records, check=True,
                 )
-            subprocess.run(
-                ["bash", str(ROOT / "scripts/ci/qualify-installer-recovery-fixtures.sh"),
-                 str(recovery_build), str(target)],
-                cwd=ROOT, env={**env, "RUNNER_TEMP": scratch}, check=True,
-            )
+            recovery_command = [
+                "bash", str(ROOT / "scripts/ci/qualify-installer-recovery-fixtures.sh"),
+                str(recovery_build), str(target),
+            ]
+            if args.ownership_transfer:
+                recovery_command.append("--ownership-transfer")
+            subprocess.run(recovery_command, cwd=ROOT, env={**env, "RUNNER_TEMP": scratch}, check=True)
             subprocess.run([*cargo, "test", *build_options, "--test", "frozen_cli"], cwd=ROOT, env=env, check=True)
             subprocess.run([*cargo, "test", *build_options, "--lib", "installer_verify::"],
                            cwd=ROOT, env=env, check=True)
@@ -154,6 +156,8 @@ def main() -> None:
     for flag in ("directory", "target-dir", "gh", "cosign"):
         parser.add_argument(f"--{flag}", type=Path, required=True)
     parser.add_argument("--test-product-repo", type=Path, help="compile and run tests with a pinned product fixture checkout")
+    parser.add_argument("--ownership-transfer", action="store_true",
+                        help="qualify the root-only synthetic transfer in a Docker container")
     parser.add_argument("--arm64-smoke", action="store_true", help="qualify an unreleased static native arm64 binary")
     parser.add_argument("--release-dir", type=Path, help="prepare a new directory of unsigned release subjects")
     parser.add_argument("--arm64-release-member", action="store_true",
@@ -174,6 +178,8 @@ def main() -> None:
         parser.error("release preparation requires the output directory, platform source, tag, run, and attempt")
     if args.arm64_release_member and args.release_dir is None:
         parser.error("an arm64 release member requires release preparation")
+    if args.ownership_transfer and (args.test_product_repo is None or args.arm64_smoke or args.release_dir):
+        parser.error("ownership transfer qualification requires the amd64 product fixture lane")
     try:
         receipt = qualify(args)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
