@@ -132,7 +132,7 @@ jobs:
           PRODUCT_INPUT_SHA: c31f35aa3cef6c3665d3bc22576520fa8aeca6d3
         run: |
           test "$(git -C product-inputs rev-parse HEAD)" = "$PRODUCT_INPUT_SHA"
-          bash product-inputs/scripts/ci/install-compose-renderer.sh
+          bash scripts/ci/install-compose-renderer.sh
           export MARTY_SELFHOST_BUNDLE_TEST_REPO="$GITHUB_WORKSPACE/product-inputs"
           export MARTY_SELFHOST_BUNDLE_TEST_COMPOSE="$RUNNER_TEMP/compose-render-v5.4.0"
           cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml \
