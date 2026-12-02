@@ -781,8 +781,12 @@ pub(crate) fn bind_operator_product(
     inventory_bytes: &[u8],
 ) -> Result<Inventory> {
     let receipt: OperatorProductReceipt = typed(decode(receipt_bytes, MAX_RECORD)?)?;
-    let bootstrap = receipt.inputs.iter().any(|input| input.path == KUBERNETES_BOOTSTRAP_REQUIRED);
-    let paths = product_paths(&receipt.schema, bootstrap).ok_or("unknown operator product receipt schema")?;
+    let bootstrap = receipt
+        .inputs
+        .iter()
+        .any(|input| input.path == KUBERNETES_BOOTSTRAP_REQUIRED);
+    let paths = product_paths(&receipt.schema, bootstrap)
+        .ok_or("unknown operator product receipt schema")?;
     require(
         matches!(
             receipt.producer_repository.as_str(),

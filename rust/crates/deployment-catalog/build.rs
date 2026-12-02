@@ -91,19 +91,17 @@ fn stage_product_inputs() {
                 .iter()
                 .map(|entry| entry.path.as_str())
                 .collect::<BTreeSet<_>>();
-            let expected_paths =
-                product_paths(&receipt.schema, names.contains(KUBERNETES_BOOTSTRAP_REQUIRED))
-                    .expect("unsupported operator product input receipt schema");
+            let expected_paths = product_paths(
+                &receipt.schema,
+                names.contains(KUBERNETES_BOOTSTRAP_REQUIRED),
+            )
+            .expect("unsupported operator product input receipt schema");
             assert_eq!(
                 receipt.inputs.len(),
                 expected_paths.len(),
                 "operator input count differs"
             );
-            assert_eq!(
-                names,
-                expected_paths,
-                "operator input paths differ"
-            );
+            assert_eq!(names, expected_paths, "operator input paths differ");
             for entry in receipt.inputs {
                 let bytes = verified_bytes(&root, &entry.path);
                 assert!(
