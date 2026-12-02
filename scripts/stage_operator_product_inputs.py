@@ -11,7 +11,9 @@ import zipfile
 from pathlib import Path
 
 from verify_installer_provenance import PRODUCER_REPOSITORIES, REPOSITORY
-from verify_stable_installer import ARTIFACT_LIMITS, INVENTORY, verify_release
+from verify_stable_installer import (
+    ARTIFACT_LIMITS, INVENTORY, PRODUCT_INVENTORY, verify_product_release, verify_release,
+)
 
 
 BUNDLE = "prepared-selfhost-bundle.zip"
@@ -57,21 +59,24 @@ def read_bundle_inputs(bundle_path: Path, expected: dict, *, paths=INPUT_PATHS,
 
 
 def stage_inputs(directory: Path, output: Path, *, source_sha: str, tag: str, run_id: int,
-                 run_attempt: int, gh: Path, cosign: Path, producer_repository: str = REPOSITORY) -> dict:
-    """Verify the stable release, then write only the reviewed input subset.
+                 run_attempt: int, gh: Path, cosign: Path, producer_repository: str = REPOSITORY,
+                 product_inventory: bool = False) -> dict:
+    """Verify the selected stable inventory, then write the reviewed input subset.
 
     Keep the source private and exclude concurrent writers, as verify_release requires.
     The receipt is written last and identifies a completed staging directory.
     """
-    inventory = verify_release(directory, source_sha=source_sha, tag=tag, run_id=run_id,
-                               run_attempt=run_attempt, gh=gh, cosign=cosign,
-                               producer_repository=producer_repository)
+    verify = verify_product_release if product_inventory else verify_release
+    inventory_name = PRODUCT_INVENTORY if product_inventory else INVENTORY
+    inventory = verify(directory, source_sha=source_sha, tag=tag, run_id=run_id,
+                       run_attempt=run_attempt, gh=gh, cosign=cosign,
+                       producer_repository=producer_repository)
     archive = next(entry for entry in inventory["artifacts"] if entry["name"] == BUNDLE)
     inputs = read_bundle_inputs(directory / BUNDLE, archive)
-    with (directory / INVENTORY).open("rb") as stream:
+    with (directory / inventory_name).open("rb") as stream:
         inventory_digest = hashlib.file_digest(stream, "sha256").hexdigest()
     receipt = {
-        "schema": "elevenid.operator-product-inputs/v1",
+        "schema": "elevenid.operator-product-inputs/v2" if product_inventory else "elevenid.operator-product-inputs/v1",
         "producer_repository": inventory["repository"],
         "source_sha": inventory["source_sha"],
         "release_tag": inventory["release_tag"],
@@ -111,6 +116,8 @@ def main() -> None:
     for argument in ("run-id", "run-attempt"):
         parser.add_argument("--" + argument, type=int, required=True)
     parser.add_argument("--producer-repository", choices=PRODUCER_REPOSITORIES, default=REPOSITORY)
+    parser.add_argument("--product-inventory", action="store_true",
+                        help="read the independent product inventory and emit a version 2 receipt")
     try:
         stage_inputs(**vars(parser.parse_args()))
     except (OSError, ValueError, zipfile.BadZipFile) as error:
