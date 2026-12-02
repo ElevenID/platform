@@ -335,3 +335,20 @@ requests.
 The application continues to own grant route authorization, minting,
 verification, and replay handling. Pinned dependency adoption qualifies both
 the operator's foundation validation and the service authority selection.
+
+### Binding candidate acquisition to the retained installation
+
+Keep the acquisition directory and the native
+`verify-platform-release --observe-installed-candidate` output for each
+phase. Select both record digests independently from the acquisition and
+installed observation. Run `scripts/bind_platform_candidate_observation.py`
+with the phase, exact candidate build selection, both record digests and
+paths, and the same pinned gh and Cosign inputs used for acquisition. The
+command prints a bound checkpoint after authenticating the acquired
+operator subjects again and comparing the exact product and operator
+selections with the retained observation.
+
+Archive that checkpoint alongside the separate observations of fresh
+install, upgrade, rollback and recovery. It records Provisioning state
+and leaves installation readiness and live runtime qualification to
+those observed lifecycle results.
