@@ -7,7 +7,7 @@ use std::{
 };
 
 const PUBLIC_ROOT: &[u8] = include_bytes!(concat!(
-    env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+    env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/selfhost_ca_issuer_public.pem"
 ));
 
