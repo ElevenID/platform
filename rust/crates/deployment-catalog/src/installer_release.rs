@@ -944,6 +944,7 @@ struct IndependentProductAdmission {
     release_tag: String,
     status: String,
     inventory_sha256: String,
+    platform_operator_inventory_sha256: String,
     build_run_id: u64,
     build_run_attempt: u64,
     promotion_source_sha: String,
@@ -966,6 +967,7 @@ pub(crate) fn bind_product_admission(
     admission_bytes: &[u8],
     inventory: &Inventory,
     inventory_bytes: &[u8],
+    platform_operator_inventory_sha256: &str,
 ) -> Result<ProductAdmissionSigner> {
     require(
         matches!(
@@ -990,6 +992,11 @@ pub(crate) fn bind_product_admission(
                 && positive(admission.promotion_run_attempt)
                 && admission.acceptance.staged.sha256 != admission.acceptance.published.sha256,
             "independent product admission differs from the selected stable inventory",
+        )?;
+        require(
+            sha(platform_operator_inventory_sha256, 64)
+                && admission.platform_operator_inventory_sha256 == platform_operator_inventory_sha256,
+            "independent product admission differs from the selected Platform operator inventory",
         )?;
         validate_acceptance(&admission.acceptance)?;
         return Ok(ProductAdmissionSigner {
@@ -1259,6 +1266,7 @@ mod tests {
                 .starts_with("prepared-selfhost-")
         });
 
+        let platform_digest = sha256(b"selected signed Platform inventory");
         for repository in [REPOSITORY, APPLICATION_REPOSITORY] {
             stable["repository"] = json!(repository);
             let independent_bytes = bytes(&stable);
@@ -1272,28 +1280,31 @@ mod tests {
             accepted["repository"] = json!(repository);
             accepted["release_tag"] = json!("v1.2.3");
             assert!(
-                bind_product_admission(&bytes(&accepted), &independent, &independent_bytes)
+                bind_product_admission(&bytes(&accepted), &independent, &independent_bytes, &platform_digest)
                     .is_err()
             );
             accepted["schema"] = json!("elevenid.operator-product-admission/v1");
             let fields = accepted.as_object_mut().unwrap();
             fields.remove("operator_sha256");
             fields.remove("platform");
+            assert!(bind_product_admission(&bytes(&accepted), &independent, &independent_bytes, &platform_digest).is_err());
+            accepted["platform_operator_inventory_sha256"] = json!(platform_digest);
+            assert!(bind_product_admission(&bytes(&accepted), &independent, &independent_bytes, &sha256(b"another signed Platform inventory")).is_err());
             let signer =
-                bind_product_admission(&bytes(&accepted), &independent, &independent_bytes)
+                bind_product_admission(&bytes(&accepted), &independent, &independent_bytes, &platform_digest)
                     .unwrap();
             assert_eq!(signer.promotion_run_id, 99);
             assert!(parse_admission(&bytes(&accepted)).is_err());
-            assert!(bind_product_admission(&bytes(&accepted), &legacy, &legacy_bytes).is_err());
+            assert!(bind_product_admission(&bytes(&accepted), &legacy, &legacy_bytes, &platform_digest).is_err());
 
             let mut changed = accepted.clone();
             changed["acceptance"]["published"] = changed["acceptance"]["staged"].clone();
             assert!(
-                bind_product_admission(&bytes(&changed), &independent, &independent_bytes).is_err()
+                bind_product_admission(&bytes(&changed), &independent, &independent_bytes, &platform_digest).is_err()
             );
             accepted["inventory_sha256"] = json!("c".repeat(64));
             assert!(
-                bind_product_admission(&bytes(&accepted), &independent, &independent_bytes)
+                bind_product_admission(&bytes(&accepted), &independent, &independent_bytes, &platform_digest)
                     .is_err()
             );
         }
@@ -1319,7 +1330,7 @@ mod tests {
         product["repository"] = inventory["repository"].clone();
         let product_bytes = bytes(&product);
         let selected = parse_inventory_for(&product_inventory, APPLICATION_REPOSITORY).unwrap();
-        bind_product_admission(&product_bytes, &selected, &product_inventory).unwrap();
+        bind_product_admission(&product_bytes, &selected, &product_inventory, "").unwrap();
 
         let operator_inventory = br#"{"source_sha":"independent platform commit"}"#;
         let admission = json!({
@@ -1344,7 +1355,7 @@ mod tests {
 
         product["operator_sha256"] = json!("f".repeat(64));
         let changed_product = bytes(&product);
-        assert!(bind_product_admission(&changed_product, &selected, &product_inventory).is_err());
+        assert!(bind_product_admission(&changed_product, &selected, &product_inventory, "").is_err());
         assert!(bind_platform_admission(&admitted, operator_inventory, &changed_product).is_err());
 
         let mut repeated = admission;
