@@ -233,6 +233,10 @@ def qualify(args: argparse.Namespace) -> str:
                  "--", "--exact"],
                 cwd=ROOT, env=env, check=True,
             )
+            subprocess.run(
+                ["bash", str(ROOT / "scripts/ci/qualify-installer-compose-model.sh"), str(target)],
+                cwd=ROOT, env={**env, "RUNNER_TEMP": scratch}, check=True,
+            )
     return receipt_digest
 
 
