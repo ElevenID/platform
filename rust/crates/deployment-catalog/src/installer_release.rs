@@ -398,7 +398,7 @@ pub fn parse_candidate_authorization(bytes: &[u8], now: u64) -> Result<Candidate
     candidate_version(&value, "candidate-authorization")?;
     let a: CandidateAuthorization = typed(value)?;
     require(
-        a.repository == REPOSITORY
+        matches!(a.repository.as_str(), REPOSITORY | APPLICATION_REPOSITORY)
             && a.scope == "acceptance-only"
             && a.source_ref == REF
             && a.platform == "linux/amd64"
@@ -443,7 +443,7 @@ pub fn bind_candidate_authorization(
     now: u64,
 ) -> Result<(CandidateAuthorization, Inventory)> {
     let a = parse_candidate_authorization(authorization_bytes, now)?;
-    let inv = parse_inventory(inventory_bytes)?;
+    let inv = parse_inventory_for(inventory_bytes, &a.repository)?;
     require(
         a.source_sha == expected.source_sha
             && a.release_tag == expected.release_tag
@@ -558,7 +558,7 @@ pub fn parse_controller_consumption(bytes: &[u8], now: u64) -> Result<Controller
     candidate_version(&value, "controller-consumption")?;
     let c: ControllerConsumption = typed(value)?;
     require(
-        c.repository == REPOSITORY
+        matches!(c.repository.as_str(), REPOSITORY | APPLICATION_REPOSITORY)
             && c.scope == "controller-dispatch-consumed"
             && c.source_ref == REF
             && c.workflow == ACCEPTANCE_WORKFLOW,
@@ -609,7 +609,8 @@ pub fn bind_controller_consumption(
     let (a, _) = bind_candidate_authorization(authorization_bytes, inventory_bytes, expected, now)?;
     let c = parse_controller_consumption(bytes, now)?;
     require(
-        c.authorization_sha256 == sha256(authorization_bytes)
+        c.repository == a.repository
+            && c.authorization_sha256 == sha256(authorization_bytes)
             && c.context_sha256 == candidate_context_sha256(expected)?
             && c.inventory_sha256 == sha256(inventory_bytes)
             && c.source_sha == a.source_sha
@@ -963,7 +964,10 @@ pub(crate) fn verify_gh_certificate_for(
         (PLATFORM_REPOSITORY, PLATFORM_OPERATOR_WORKFLOW | PROMOTION_WORKFLOW) => "1459541945",
         (
             APPLICATION_REPOSITORY,
-            APPLICATION_STABLE_WORKFLOW | APPLICATION_NIGHTLY_WORKFLOW | PROMOTION_WORKFLOW,
+            APPLICATION_STABLE_WORKFLOW
+            | APPLICATION_NIGHTLY_WORKFLOW
+            | PROMOTION_WORKFLOW
+            | ACCEPTANCE_WORKFLOW,
         ) => "1140864197",
         (REPOSITORY, name) if name != PLATFORM_OPERATOR_WORKFLOW => "1140864197",
         _ => return Err("invalid expected certificate producer".into()),
@@ -1466,6 +1470,93 @@ mod tests {
             assert!(bind_candidate_authorization(&bytes(&original), &inv, &context, 1500).is_err());
         }
     }
+    #[test]
+    fn renamed_candidate_binds_one_signer_across_grant_receipt_and_inventory() {
+        let mut product = inventory();
+        product["repository"] = json!(APPLICATION_REPOSITORY);
+        let product = bytes(&product);
+        let mut grant = authorization(&product);
+        let context = candidate_context();
+        assert!(bind_candidate_authorization(&bytes(&grant), &product, &context, 1500).is_err());
+        grant["repository"] = json!(APPLICATION_REPOSITORY);
+        let raw_grant = bytes(&grant);
+        let (parsed, inv) =
+            bind_candidate_authorization(&raw_grant, &product, &context, 1500).unwrap();
+        assert_eq!(parsed.repository, APPLICATION_REPOSITORY);
+        assert_eq!(inv.repository, APPLICATION_REPOSITORY);
+        let mut receipt = json!({
+            "schema": "elevenid.installer-controller-consumption/v1",
+            "repository": APPLICATION_REPOSITORY,
+            "scope": "controller-dispatch-consumed",
+            "source_ref": REF,
+            "workflow": ACCEPTANCE_WORKFLOW,
+            "authorization_sha256": sha256(&raw_grant),
+            "context_sha256": candidate_context_sha256(&context).unwrap(),
+            "inventory_sha256": sha256(&product),
+            "guest_id": "12345678-1234-4234-8234-123456789abc",
+            "disk_id": "d".repeat(64),
+            "engine_id": "test-engine-12345678",
+            "installation_id": "22345678-1234-4234-8234-123456789abc",
+            "consumed_at": 1500
+        });
+        for field in [
+            "nonce",
+            "source_sha",
+            "release_tag",
+            "operator_sha256",
+            "build_run_id",
+            "build_run_attempt",
+            "harness_source_sha",
+            "run_id",
+            "run_attempt",
+            "phase",
+        ] {
+            receipt[field] = grant[field].clone();
+        }
+        let bind = |receipt: &Value| {
+            bind_controller_consumption(
+                &bytes(receipt),
+                &raw_grant,
+                &product,
+                &context,
+                "test-engine-12345678",
+                1500,
+            )
+        };
+        assert_eq!(bind(&receipt).unwrap().repository, APPLICATION_REPOSITORY);
+        receipt["repository"] = json!(REPOSITORY);
+        assert!(bind(&receipt).is_err());
+    }
+
+    #[test]
+    fn renamed_acceptance_certificate_requires_exact_signer_and_repository_id() {
+        let mut value = verified_output();
+        let certificate = &mut value[0]["verificationResult"]["signature"]["certificate"];
+        certificate["sourceRepositoryURI"] =
+            json!(format!("https://github.com/{APPLICATION_REPOSITORY}"));
+        certificate["buildSignerURI"] = json!(format!(
+            "https://github.com/{APPLICATION_REPOSITORY}/{ACCEPTANCE_WORKFLOW}@{REF}"
+        ));
+        certificate["runInvocationURI"] = json!(format!(
+            "https://github.com/{APPLICATION_REPOSITORY}/actions/runs/42/attempts/2"
+        ));
+        let verify = |value: &Value, repository| {
+            verify_gh_certificate_for(
+                &bytes(value),
+                repository,
+                ACCEPTANCE_WORKFLOW,
+                &"a".repeat(40),
+                42,
+                2,
+            )
+        };
+        verify(&value, APPLICATION_REPOSITORY).unwrap();
+        assert!(verify(&value, REPOSITORY).is_err());
+        value[0]["verificationResult"]["signature"]["certificate"]["sourceRepositoryIdentifier"] =
+            json!("1");
+        assert!(verify(&value, APPLICATION_REPOSITORY).is_err());
+    }
+
     #[test]
     fn candidate_authorization_rejects_identity_time_and_ambiguous_records() {
         let original = authorization(&bytes(&inventory()));

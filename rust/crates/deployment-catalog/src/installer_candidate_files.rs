@@ -412,13 +412,21 @@ impl SignedSubject {
     pub(super) fn verify(
         &self,
         tools: &VerificationTools,
+        repository: &str,
         workflow: &str,
         source: &str,
         run: u64,
         attempt: u64,
     ) -> Result<()> {
         self.check()?;
-        let verified = tools.verify(&self.source, workflow, source, run, attempt)?;
+        let verified = tools.verify_application_asset(
+            &self.source,
+            repository,
+            workflow,
+            source,
+            run,
+            attempt,
+        )?;
         self.check()?;
         require(verified == release::sha256(self.bytes()))
     }

@@ -263,6 +263,7 @@ fn fetch_published_inner(args: &[String], build_identity: &str) -> Result<()> {
     for subject in [&authorization_files, &controller_files] {
         subject.verify(
             &tools,
+            &parsed.repository,
             release::ACCEPTANCE_WORKFLOW,
             &expected.harness_source_sha,
             expected.run_id,
@@ -391,6 +392,7 @@ fn install_inner(args: &[String], build_identity: &str) -> Result<()> {
     for subject in [&authorization_files, &controller_files] {
         subject.verify(
             &tools,
+            &parsed.repository,
             release::ACCEPTANCE_WORKFLOW,
             &expected.harness_source_sha,
             expected.run_id,
@@ -405,9 +407,10 @@ fn install_inner(args: &[String], build_identity: &str) -> Result<()> {
         &o.engine,
         now()?,
     )?;
-    let parsed_inventory = release::parse_inventory(inventory)?;
+    let parsed_inventory = release::parse_inventory_for(inventory, &parsed.repository)?;
     inventory_files.verify(
         &tools,
+        &parsed_inventory.repository,
         release::build_workflow(version)?,
         source,
         parsed_inventory.build_run_id,

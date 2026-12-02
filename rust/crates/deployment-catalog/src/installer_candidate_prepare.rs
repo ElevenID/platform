@@ -166,16 +166,6 @@ pub async fn fetch_published_inputs(
         return Err("public candidate input directory must be fresh".into());
     }
     let authorization_bytes = read_private_record(authorization_path)?;
-    let signature = tools.verify(
-        authorization_path,
-        release::ACCEPTANCE_WORKFLOW,
-        &expected.harness_source_sha,
-        expected.run_id,
-        expected.run_attempt,
-    )?;
-    if signature != release::sha256(&authorization_bytes) {
-        return Err("published candidate authorization changed".into());
-    }
     let authorization = bind_public_authorization(
         &authorization_bytes,
         expected,
@@ -184,7 +174,18 @@ pub async fn fetch_published_inputs(
         &installer_verify::current_operator_digest()?,
         now()?,
     )?;
-    let fetcher = GitHubReleaseFetcher::new()?;
+    let signature = tools.verify_application_asset(
+        authorization_path,
+        &authorization.repository,
+        release::ACCEPTANCE_WORKFLOW,
+        &expected.harness_source_sha,
+        expected.run_id,
+        expected.run_attempt,
+    )?;
+    if signature != release::sha256(&authorization_bytes) {
+        return Err("published candidate authorization changed".into());
+    }
+    let fetcher = GitHubReleaseFetcher::for_product(&authorization.repository)?;
     let mut receipts = Vec::new();
     let inventory_path = inputs_dir.join("installer-inventory.json");
     receipts.push(
@@ -219,8 +220,9 @@ pub async fn fetch_published_inputs(
         now()?,
     )?;
     let workflow = release::build_workflow(&inventory.release_tag)?;
-    let verified = tools.verify(
+    let verified = tools.verify_application_asset(
         &inventory_path,
+        &inventory.repository,
         workflow,
         &inventory.source_sha,
         inventory.build_run_id,
@@ -253,8 +255,9 @@ pub async fn fetch_published_inputs(
             );
         }
         bind_download_receipts(inputs_dir, &receipts[receipts.len() - 3..])?;
-        let verified = tools.verify(
+        let verified = tools.verify_application_asset(
             &path,
+            &inventory.repository,
             workflow,
             &inventory.source_sha,
             inventory.build_run_id,
@@ -324,8 +327,9 @@ pub fn prepare_candidate(
         now()?,
     )?;
 
-    let authorization_digest = tools.verify(
+    let authorization_digest = tools.verify_application_asset(
         authorization_path,
+        &authorization.repository,
         release::ACCEPTANCE_WORKFLOW,
         &expected.harness_source_sha,
         expected.run_id,
@@ -335,8 +339,9 @@ pub fn prepare_candidate(
         return Err("candidate authorization changed during verification".into());
     }
     let workflow = release::build_workflow(&inventory.release_tag)?;
-    let inventory_digest = tools.verify(
+    let inventory_digest = tools.verify_application_asset(
         &inventory_path,
+        &inventory.repository,
         workflow,
         &inventory.source_sha,
         inventory.build_run_id,
@@ -356,8 +361,9 @@ pub fn prepare_candidate(
     }
     for name in ARTIFACTS {
         let artifact = inventory.artifact(name)?;
-        let verified = tools.verify(
+        let verified = tools.verify_application_asset(
             &inputs_dir.join(name),
+            &inventory.repository,
             workflow,
             &inventory.source_sha,
             inventory.build_run_id,
