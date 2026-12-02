@@ -43,9 +43,30 @@ pub(crate) fn read_product_inventory(
 }
 
 pub type Result<T> = std::result::Result<T, String>;
-const COSIGN_SHA: &str = "424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa";
-// Extracted from the bootstrap-pinned gh2.103.2 archive, SHA62ccf747...959c8.
-const GH_SHA: &str = "cbfdc94f3a5c0713c0d6df3e0a1d88a59a76b0c52332aad7d21d112f9da2cc0e";
+// GitHub CLI pins bind the extracted executable from the pinned v2.103.2
+// archive. Cosign v3.1.4 is a raw executable on both architectures.
+const COSIGN_ANCHOR: (&str, u64) = if cfg!(target_arch = "aarch64") {
+    (
+        "ade83b7aac62e131cacfe96d958948b2150cc9efec46a570a2649b8e27dedad2",
+        136437761,
+    )
+} else {
+    (
+        "424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa",
+        145688404,
+    )
+};
+const GH_ANCHOR: (&str, u64) = if cfg!(target_arch = "aarch64") {
+    (
+        "307ecdd8c32c3ebcf3a495cacb70e4e9f4d6f27e6146da642d0b211e3c39ff7e",
+        38142112,
+    )
+} else {
+    (
+        "cbfdc94f3a5c0713c0d6df3e0a1d88a59a76b0c52332aad7d21d112f9da2cc0e",
+        41070752,
+    )
+};
 
 // This revision covers the complete fixed certificate/output policy, including
 // duplicate-field rejection in installer_release::verify_gh_certificate. A
@@ -62,8 +83,8 @@ const VERIFICATION_POLICY: [&str; 12] = [
     "1459541945",
     "github-hosted",
     "https://slsa.dev/provenance/v1",
-    COSIGN_SHA,
-    GH_SHA,
+    COSIGN_ANCHOR.0,
+    GH_ANCHOR.0,
 ];
 
 #[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
@@ -519,10 +540,10 @@ impl VerificationTools {
         Ok(tools)
     }
     fn check_tools(&self) -> Result<()> {
-        for (path, expected, size) in [
-            (&self.cosign, COSIGN_SHA, 145688404),
-            (&self.gh, GH_SHA, 41070752),
-        ] {
+        if !cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
+            return Err("installer verifier architecture is unsupported".into());
+        }
+        for (path, (expected, size)) in [(&self.cosign, COSIGN_ANCHOR), (&self.gh, GH_ANCHOR)] {
             let (actual, count) = file_digest(path, size, true)?;
             if actual != expected || count != size {
                 return Err("installer verifier trust anchor differs".into());

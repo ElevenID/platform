@@ -25,8 +25,8 @@ def qualify(args: argparse.Namespace) -> str:
     release = args.release_dir is not None
     static_target = None
     if args.arm64_smoke:
-        if release or args.test_product_repo is not None:
-            raise ValueError("arm64 smoke requires a separate invocation")
+        if release:
+            raise ValueError("arm64 smoke cannot prepare a release")
         if os.name != "posix" or os.uname().sysname != "Linux" or os.uname().machine != "aarch64":
             raise ValueError("operator arm64 smoke requires native Linux arm64")
         static_target = ARM64_TARGET
@@ -56,6 +56,7 @@ def qualify(args: argparse.Namespace) -> str:
             MARTY_OPERATOR_PRODUCT_INPUTS_DIR=str(inputs),
             MARTY_OPERATOR_PRODUCT_INPUTS_SHA256=receipt_digest,
             CARGO_PROFILE_DEV_DEBUG="0",
+            CARGO_PROFILE_TEST_DEBUG="0",
         )
         target = args.target_dir.resolve()
         cargo = ["cargo", "+1.95.0"]
@@ -101,7 +102,7 @@ def qualify(args: argparse.Namespace) -> str:
             if not (product / "deploy-config/catalog/services.json").is_file():
                 raise ValueError("operator test fixtures require a product root with its service catalog")
             env["MARTY_OPERATOR_TEST_PRODUCT_REPO"] = str(product)
-            env["CARGO_PROFILE_TEST_DEBUG"] = "0"
+        if args.test_product_repo is not None and not args.arm64_smoke:
             subprocess.run([*cargo, "test", *build_options, "--no-run"], cwd=ROOT, env=env, check=True)
             subprocess.run([*cargo, "test", *build_options, "--test", "frozen_cli"], cwd=ROOT, env=env, check=True)
             subprocess.run([*cargo, "test", *build_options, "--lib", "installer_verify::"],
@@ -114,6 +115,7 @@ def qualify(args: argparse.Namespace) -> str:
                            cwd=ROOT, env=env, check=True)
             subprocess.run([*cargo, "test", *build_options, "--lib", "installer_rootless_storage_canary::tests"],
                            cwd=ROOT, env=env, check=True)
+        if args.test_product_repo is not None:
             env.update(
                 MARTY_OPERATOR_TEST_RELEASE_ASSETS=str(args.directory.resolve(strict=True)),
                 MARTY_OPERATOR_TEST_GH=str(args.gh.resolve(strict=True)),
@@ -129,7 +131,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("directory", "target-dir", "gh", "cosign"):
         parser.add_argument(f"--{flag}", type=Path, required=True)
-    parser.add_argument("--test-product-repo", type=Path, help="compile tests and run the frozen CLI suite")
+    parser.add_argument("--test-product-repo", type=Path, help="compile and run tests with a pinned product fixture checkout")
     parser.add_argument("--arm64-smoke", action="store_true", help="qualify an unreleased static native arm64 binary")
     parser.add_argument("--release-dir", type=Path, help="prepare a new directory of unsigned release subjects")
     for flag in ("platform-source-sha", "platform-tag"):
