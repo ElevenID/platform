@@ -929,7 +929,7 @@ mod tests {
     #[test]
     fn real_public_ca_self_signature_is_checked_and_ca_cannot_be_an_ingress_leaf() {
         let pem = include_str!(concat!(
-            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
+            env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/selfhost_ca_issuer_public.pem"
         ));
         let mut cert = certificate(pem).unwrap();
