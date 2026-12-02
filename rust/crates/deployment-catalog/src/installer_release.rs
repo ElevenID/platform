@@ -1275,7 +1275,7 @@ mod tests {
                 true,
             )
             .unwrap();
-            let bind = |admission, operator: &[u8]| {
+            let bind = |admission: &Value, operator: &[u8]| {
                 bind_product_admission(&bytes(admission), &independent, &independent_bytes, operator)
             };
             let mut accepted = admission(&independent_bytes);
