@@ -41,13 +41,5 @@ name = "executable_bundle"
 required-features = ["product-integration"]
 
 [[test]]
-name = "installer_layers"
-required-features = ["product-integration"]
-
-[[test]]
 name = "kubernetes_recovery_assets"
-required-features = ["product-integration"]
-
-[[test]]
-name = "secret_closure"
 required-features = ["product-integration"]
