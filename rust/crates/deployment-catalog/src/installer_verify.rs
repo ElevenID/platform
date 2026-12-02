@@ -19,6 +19,9 @@ use std::{
 #[path = "installer_platform_release_retention.rs"]
 mod platform_release_retention;
 pub(crate) use platform_release_retention::{bound_platform_operator, require_candidate_selection};
+#[path = "installer_platform_operator_inventory.rs"]
+mod platform_operator_inventory;
+use platform_operator_inventory::{Selection, Version};
 
 pub(crate) fn read_product_inventory(
     view: &crate::installer_state::LockedInspection,
@@ -159,31 +162,21 @@ fn text(path: &Path) -> Result<&str> {
         .ok_or_else(|| "verification path is not UTF-8".into())
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PlatformOperatorInventory {
-    schema: String,
-    repository: String,
-    source_sha: String,
-    release_tag: String,
-    build_run_id: u64,
-    build_run_attempt: u64,
-    platform: String,
-    product_inputs_sha256: String,
-    operator: PlatformOperatorAsset,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PlatformOperatorAsset {
-    name: String,
-    size: u64,
-    sha256: String,
-}
-
 /// Verify the platform subjects and the separately signed stable application inventory.
 pub fn verify_platform_operator(args: &[String]) -> Result<()> {
-    verify_platform_candidate(args).map(|_| ())
+    let (version, selected) = platform_inventory_args(args)?;
+    verify_platform_candidate(selected, version).map(|_| ())
+}
+
+fn platform_inventory_args(args: &[String]) -> Result<(Version, &[String])> {
+    match args {
+        [flag, version, selected @ ..] if flag == "--inventory-version" => match version.as_str() {
+            "1" => Ok((Version::V1, selected)),
+            "2" => Ok((Version::V2, selected)),
+            _ => Err("unsupported platform operator inventory version".into()),
+        },
+        _ => Ok((Version::V1, args)),
+    }
 }
 
 struct VerifiedPlatformCandidate {
@@ -194,7 +187,10 @@ struct VerifiedPlatformCandidate {
     operator_sha256: String,
 }
 
-fn verify_platform_candidate(args: &[String]) -> Result<VerifiedPlatformCandidate> {
+fn verify_platform_candidate(
+    args: &[String],
+    version: Version,
+) -> Result<VerifiedPlatformCandidate> {
     let [directory, stage, gh, source, tag, run, attempt, product_digest, product_inventory] = args
     else {
         return Err("platform operator verification requires the exact paths and selection".into());
@@ -247,33 +243,35 @@ fn verify_platform_candidate(args: &[String]) -> Result<VerifiedPlatformCandidat
     if verify(&inventory_path)? != crate::installer_release::sha256(&bytes) {
         return Err("platform operator inventory changed".into());
     }
-    let record: PlatformOperatorInventory = crate::installer_json::decode(&bytes)
-        .and_then(serde_json::from_value)
-        .map_err(|_| "invalid platform operator inventory")?;
-    if record.schema != "elevenid.platform-operator-inventory/v1"
-        || record.repository != PLATFORM_REPOSITORY
-        || record.source_sha != *source
-        || record.release_tag != *tag
-        || record.build_run_id != run
-        || record.build_run_attempt != attempt
-        || record.platform != "linux/amd64"
-        || record.product_inputs_sha256 != *product_digest
-        || record.operator.name != "marty-deploy-linux-amd64"
-        || !hex.is_match(&record.operator.sha256)
-    {
-        return Err("platform operator inventory differs from the selected release".into());
+    let operators = platform_operator_inventory::parse(
+        &bytes,
+        version,
+        Selection {
+            source,
+            tag,
+            run,
+            attempt,
+            product_digest,
+        },
+    )?;
+    for asset in std::iter::once(&operators.amd64).chain(operators.arm64.as_ref()) {
+        let operator = directory.join(&asset.name);
+        check_private_asset(&operator, &asset.sha256, asset.size)?;
+        if verify(&operator)? != asset.sha256 {
+            return Err("signed platform operator differs from inventory".into());
+        }
     }
-    let operator = directory.join(&record.operator.name);
-    check_private_asset(&operator, &record.operator.sha256, record.operator.size)?;
-    if verify(&operator)? != record.operator.sha256 {
-        return Err("signed platform operator differs from inventory".into());
-    }
+    let selected_operator = if cfg!(target_arch = "aarch64") {
+        operators.arm64.unwrap_or(operators.amd64)
+    } else {
+        operators.amd64
+    };
     Ok(VerifiedPlatformCandidate {
         tools,
         product,
         product_inventory_bytes,
         operator_inventory_bytes: bytes,
-        operator_sha256: record.operator.sha256,
+        operator_sha256: selected_operator.sha256,
     })
 }
 
@@ -404,7 +402,7 @@ impl VerifiedPlatformCandidate {
 }
 
 fn check_candidate_pairing(args: &[String], inventory_sha: &str) -> Result<CheckedPlatformRelease> {
-    let candidate = verify_platform_candidate(args)?;
+    let candidate = verify_platform_candidate(args, Version::V1)?;
     if release::sha256(&candidate.operator_inventory_bytes) != inventory_sha {
         return Err("signed candidate inventory differs from the selected digest".into());
     }
@@ -468,7 +466,8 @@ fn check_product_admission(args: &[String]) -> Result<()> {
     else {
         return Err("product admission verification requires the exact candidate, admission, and selected digests".into());
     };
-    let candidate = verify_platform_candidate(selection)?;
+    let (version, selection) = platform_inventory_args(selection)?;
+    let candidate = verify_platform_candidate(selection, version)?;
     if release::sha256(&candidate.operator_inventory_bytes) != *operator_inventory_sha {
         return Err("signed candidate inventory differs from the selected digest".into());
     }
@@ -487,7 +486,7 @@ fn check_platform_release(
     let [candidate @ .., product_admission, platform_admission] = args else {
         return Err("platform release verification requires both admission records".into());
     };
-    let candidate = verify_platform_candidate(candidate)?;
+    let candidate = verify_platform_candidate(candidate, Version::V1)?;
     let product_bytes = verify_product_admission(&candidate, Path::new(product_admission), None)?;
     let platform_path = Path::new(platform_admission);
     let platform_bytes = read_private_record(platform_path)?;
@@ -864,6 +863,22 @@ mod tests {
                 Ok(certificate())
             }
         })
+    }
+
+    #[test]
+    fn product_admission_rejects_an_unknown_inventory_version_before_reading_inputs() {
+        let args = [
+            "--inventory-version",
+            "3",
+            "inventory-sha256",
+            "product-admission",
+            "product-admission-sha256",
+        ]
+        .map(String::from);
+        assert_eq!(
+            check_product_admission(&args).unwrap_err(),
+            "unsupported platform operator inventory version"
+        );
     }
 
     #[test]

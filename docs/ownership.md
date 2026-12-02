@@ -284,7 +284,8 @@ Before Platform promotion, run
 `verify-platform-release --check-product-admission` followed by the nine
 `verify-platform-operator` arguments, the independently selected SHA-256 of
 the Platform operator inventory, the private application admission path, and
-the independently selected SHA-256 of that admission. Keep the admission's
+the independently selected SHA-256 of that admission. For a dual inventory,
+place `--inventory-version 2` before the nine arguments. Keep the admission's
 original Sigstore and provenance sidecars in the same private directory. The
 command checks the exact operator candidate, product inventory, and original
 application promotion signer, then prints the verified application admission
