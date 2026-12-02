@@ -22,15 +22,17 @@ OPERATOR = "marty-deploy-linux-amd64"
 MAX_OPERATOR = 512 * 1024 * 1024
 MAX_INVENTORY = 16 * 1024
 MAX_SIDECAR = 1024 * 1024
+ELF_MACHINES = {"amd64": "Advanced Micro Devices X86-64", "arm64": "AArch64"}
 
 
-def require_static_operator(executable: Path) -> None:
+def require_static_operator(executable: Path, *, architecture: str = "amd64") -> None:
+    machine = ELF_MACHINES[architecture]
     output = subprocess.check_output(
         ["readelf", "-h", "-l", "-d", str(executable)],
         env={**os.environ, "LC_ALL": "C"}, text=True,
     )
-    if not re.search(r"^\s*Machine:\s+Advanced Micro Devices X86-64\s*$", output, re.MULTILINE):
-        raise ValueError("operator release must be Linux amd64 ELF")
+    if not re.search(rf"^\s*Machine:\s+{re.escape(machine)}\s*$", output, re.MULTILINE):
+        raise ValueError(f"operator must be Linux {architecture} ELF")
     if re.search(r"^\s*INTERP\b|\(NEEDED\)", output, re.MULTILINE):
         raise ValueError("operator release must not require a dynamic loader or shared library")
 

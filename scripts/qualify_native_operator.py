@@ -18,10 +18,18 @@ from verify_platform_operator import INVENTORY, OPERATOR, expected_inventory, re
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "rust/crates/deployment-catalog/Cargo.toml"
 RELEASE_TARGET = "x86_64-unknown-linux-musl"
+ARM64_TARGET = "aarch64-unknown-linux-musl"
 
 
 def qualify(args: argparse.Namespace) -> str:
     release = args.release_dir is not None
+    static_target = None
+    if args.arm64_smoke:
+        if release or args.test_product_repo is not None:
+            raise ValueError("arm64 smoke requires a separate invocation")
+        if os.name != "posix" or os.uname().sysname != "Linux" or os.uname().machine != "aarch64":
+            raise ValueError("operator arm64 smoke requires native Linux arm64")
+        static_target = ARM64_TARGET
     if release:
         if args.test_product_repo is not None:
             raise ValueError("release preparation and product-fixture tests require separate invocations")
@@ -32,6 +40,7 @@ def qualify(args: argparse.Namespace) -> str:
             raise ValueError("operator checkout differs from the selected platform revision")
         if subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT):
             raise ValueError("operator release checkout must be clean")
+        static_target = RELEASE_TARGET
     with tempfile.TemporaryDirectory(prefix="platform-operator-") as scratch:
         inputs = Path(scratch) / "inputs"
         stage_inputs(
@@ -52,16 +61,20 @@ def qualify(args: argparse.Namespace) -> str:
         cargo = ["cargo", "+1.95.0"]
         build_options = ["--locked", "--manifest-path", str(MANIFEST), "--target-dir", str(target)]
         if release:
-            env.update(
-                MARTY_DEPLOY_SOURCE_SHA=revision, MARTY_DEPLOY_RELEASE_TAG=args.platform_tag,
-                CC_x86_64_unknown_linux_musl="musl-gcc",
-            )
-            build_options.extend(["--release", "--target", RELEASE_TARGET])
+            env.update(MARTY_DEPLOY_SOURCE_SHA=revision, MARTY_DEPLOY_RELEASE_TAG=args.platform_tag)
+        if static_target:
+            env[f"CC_{static_target.replace('-', '_')}"] = "musl-gcc"
+            build_options.extend(["--release", "--target", static_target])
         subprocess.run([*cargo, "build", *build_options, "--bin", "marty-deploy"], cwd=ROOT, env=env, check=True)
-        profile = target / RELEASE_TARGET / "release" if release else target / "debug"
+        profile = target / static_target / "release" if static_target else target / "debug"
         executable = profile / ("marty-deploy.exe" if os.name == "nt" else "marty-deploy")
         if release:
             require_static_operator(executable)
+        if args.arm64_smoke:
+            require_static_operator(executable, architecture="arm64")
+            identity = subprocess.check_output([str(executable), "--build-identity"], cwd=scratch, text=True)
+            if identity != "unknown:unreleased\n":
+                raise ValueError("operator arm64 smoke binary must have an unreleased build identity")
         expected = json.loads((ROOT / "contracts/deployment-catalog-cli-help.json").read_bytes())
         for command in ("root", "kubernetes-application-token-contract"):
             arguments = [] if command == "root" else [command]
@@ -117,6 +130,7 @@ def main() -> None:
     for flag in ("directory", "target-dir", "gh", "cosign"):
         parser.add_argument(f"--{flag}", type=Path, required=True)
     parser.add_argument("--test-product-repo", type=Path, help="compile tests and run the frozen CLI suite")
+    parser.add_argument("--arm64-smoke", action="store_true", help="qualify an unreleased static native arm64 binary")
     parser.add_argument("--release-dir", type=Path, help="prepare a new directory of unsigned release subjects")
     for flag in ("platform-source-sha", "platform-tag"):
         parser.add_argument(f"--{flag}")
