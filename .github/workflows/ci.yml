@@ -146,26 +146,52 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Prepare the static Linux arm64 toolchain
-        run: |
-          set -euo pipefail
-          rustup toolchain install 1.95.0 --profile minimal --target aarch64-unknown-linux-musl
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends musl-tools cmake binutils
-      - name: Build and execute the static arm64 operator with authenticated product inputs
+      - name: Resolve the retained application repository for historical fixture downloads
+        id: product-source
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          repository="$(gh api repositories/1140864197 |
+            python3 scripts/product_package_identity.py --producer-repository ElevenID/marty-ui)"
+          printf 'repository=%s\n' "$repository" >> "$GITHUB_OUTPUT"
+      - name: Check out the pinned application bundle fixtures
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ steps.product-source.outputs.repository }}
+          ref: c31f35aa3cef6c3665d3bc22576520fa8aeca6d3
+          path: product-inputs
+          persist-credentials: false
+      - name: Prepare the static Linux arm64 toolchain
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.95.0 --profile minimal --target aarch64-unknown-linux-musl
+          for retry_delay in 0 20 60 90; do
+            sleep "$retry_delay"
+            if sudo apt-get update -qq; then
+              break
+            fi
+            if [[ "$retry_delay" == 90 ]]; then
+              echo "Ubuntu arm64 package indexes did not converge" >&2
+              exit 1
+            fi
+          done
+          sudo apt-get install -y --no-install-recommends musl-tools cmake binutils
+      - name: Build the static arm64 operator and verify the authenticated product with Rust
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRODUCT_DOWNLOAD_REPOSITORY: ${{ steps.product-source.outputs.repository }}
+          PRODUCT_INPUT_SHA: c31f35aa3cef6c3665d3bc22576520fa8aeca6d3
+        run: |
+          set -euo pipefail
           umask 077
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C product-inputs rev-parse HEAD)" = "$PRODUCT_INPUT_SHA"
           scratch=$(mktemp -d "$RUNNER_TEMP/native-arm64-operator.XXXXXX")
           trap 'rm -rf -- "$scratch"' EXIT
           mkdir "$scratch/assets"
-          repository="$(gh api repositories/1140864197 |
-            python3 scripts/product_package_identity.py --producer-repository ElevenID/marty-ui)"
-          test "$(gh release view v1.1.292 --repo "$repository" --json isImmutable --jq .isImmutable)" = true
-          gh release download v1.1.292 --repo "$repository" --dir "$scratch/assets" \
+          test "$(gh release view v1.1.292 --repo "$PRODUCT_DOWNLOAD_REPOSITORY" --json isImmutable --jq .isImmutable)" = true
+          gh release download v1.1.292 --repo "$PRODUCT_DOWNLOAD_REPOSITORY" --dir "$scratch/assets" \
             --pattern 'install.sh*' --pattern 'installer-inventory.json*' \
             --pattern 'marty-deploy-linux-amd64*' --pattern 'prepared-selfhost-bundle.zip*' \
             --pattern 'prepared-selfhost-images.json*'
@@ -184,4 +210,4 @@ jobs:
             --target-dir "$scratch/target" --cosign "$scratch/cosign" \
             --gh "$scratch/gh_2.103.2_linux_arm64/bin/gh" --tag v1.1.292 \
             --source-sha ab8c96626100418f8a88a883380e807a575fbe16 --run-id 44026007182 --run-attempt 1 \
-            --arm64-smoke
+            --arm64-smoke --test-product-repo "$GITHUB_WORKSPACE/product-inputs"

@@ -19,6 +19,9 @@ use std::{
 #[path = "installer_platform_release_retention.rs"]
 mod platform_release_retention;
 pub(crate) use platform_release_retention::{bound_platform_operator, require_candidate_selection};
+#[path = "installer_platform_operator_inventory.rs"]
+mod platform_operator_inventory;
+use platform_operator_inventory::{Selection, Version};
 
 pub(crate) fn read_product_inventory(
     view: &crate::installer_state::LockedInspection,
@@ -40,9 +43,30 @@ pub(crate) fn read_product_inventory(
 }
 
 pub type Result<T> = std::result::Result<T, String>;
-const COSIGN_SHA: &str = "424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa";
-// Extracted from the bootstrap-pinned gh2.103.2 archive, SHA62ccf747...959c8.
-const GH_SHA: &str = "cbfdc94f3a5c0713c0d6df3e0a1d88a59a76b0c52332aad7d21d112f9da2cc0e";
+// GitHub CLI pins bind the extracted executable from the pinned v2.103.2
+// archive. Cosign v3.1.4 is a raw executable on both architectures.
+const COSIGN_ANCHOR: (&str, u64) = if cfg!(target_arch = "aarch64") {
+    (
+        "ade83b7aac62e131cacfe96d958948b2150cc9efec46a570a2649b8e27dedad2",
+        136437761,
+    )
+} else {
+    (
+        "424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa",
+        145688404,
+    )
+};
+const GH_ANCHOR: (&str, u64) = if cfg!(target_arch = "aarch64") {
+    (
+        "307ecdd8c32c3ebcf3a495cacb70e4e9f4d6f27e6146da642d0b211e3c39ff7e",
+        38142112,
+    )
+} else {
+    (
+        "cbfdc94f3a5c0713c0d6df3e0a1d88a59a76b0c52332aad7d21d112f9da2cc0e",
+        41070752,
+    )
+};
 
 // This revision covers the complete fixed certificate/output policy, including
 // duplicate-field rejection in installer_release::verify_gh_certificate. A
@@ -59,8 +83,8 @@ const VERIFICATION_POLICY: [&str; 12] = [
     "1459541945",
     "github-hosted",
     "https://slsa.dev/provenance/v1",
-    COSIGN_SHA,
-    GH_SHA,
+    COSIGN_ANCHOR.0,
+    GH_ANCHOR.0,
 ];
 
 #[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
@@ -138,31 +162,20 @@ fn text(path: &Path) -> Result<&str> {
         .ok_or_else(|| "verification path is not UTF-8".into())
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PlatformOperatorInventory {
-    schema: String,
-    repository: String,
-    source_sha: String,
-    release_tag: String,
-    build_run_id: u64,
-    build_run_attempt: u64,
-    platform: String,
-    product_inputs_sha256: String,
-    operator: PlatformOperatorAsset,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PlatformOperatorAsset {
-    name: String,
-    size: u64,
-    sha256: String,
-}
-
 /// Verify the platform subjects and the separately signed stable application inventory.
 pub fn verify_platform_operator(args: &[String]) -> Result<()> {
-    verify_platform_candidate(args).map(|_| ())
+    let (version, selected) = match args {
+        [flag, version, selected @ ..] if flag == "--inventory-version" => {
+            let version = match version.as_str() {
+                "1" => Version::V1,
+                "2" => Version::V2,
+                _ => return Err("unsupported platform operator inventory version".into()),
+            };
+            (version, selected)
+        }
+        _ => (Version::V1, args),
+    };
+    verify_platform_candidate(selected, version).map(|_| ())
 }
 
 struct VerifiedPlatformCandidate {
@@ -173,7 +186,10 @@ struct VerifiedPlatformCandidate {
     operator_sha256: String,
 }
 
-fn verify_platform_candidate(args: &[String]) -> Result<VerifiedPlatformCandidate> {
+fn verify_platform_candidate(
+    args: &[String],
+    version: Version,
+) -> Result<VerifiedPlatformCandidate> {
     let [directory, stage, gh, source, tag, run, attempt, product_digest, product_inventory] = args
     else {
         return Err("platform operator verification requires the exact paths and selection".into());
@@ -226,33 +242,35 @@ fn verify_platform_candidate(args: &[String]) -> Result<VerifiedPlatformCandidat
     if verify(&inventory_path)? != crate::installer_release::sha256(&bytes) {
         return Err("platform operator inventory changed".into());
     }
-    let record: PlatformOperatorInventory = crate::installer_json::decode(&bytes)
-        .and_then(serde_json::from_value)
-        .map_err(|_| "invalid platform operator inventory")?;
-    if record.schema != "elevenid.platform-operator-inventory/v1"
-        || record.repository != PLATFORM_REPOSITORY
-        || record.source_sha != *source
-        || record.release_tag != *tag
-        || record.build_run_id != run
-        || record.build_run_attempt != attempt
-        || record.platform != "linux/amd64"
-        || record.product_inputs_sha256 != *product_digest
-        || record.operator.name != "marty-deploy-linux-amd64"
-        || !hex.is_match(&record.operator.sha256)
-    {
-        return Err("platform operator inventory differs from the selected release".into());
+    let operators = platform_operator_inventory::parse(
+        &bytes,
+        version,
+        Selection {
+            source,
+            tag,
+            run,
+            attempt,
+            product_digest,
+        },
+    )?;
+    for asset in std::iter::once(&operators.amd64).chain(operators.arm64.as_ref()) {
+        let operator = directory.join(&asset.name);
+        check_private_asset(&operator, &asset.sha256, asset.size)?;
+        if verify(&operator)? != asset.sha256 {
+            return Err("signed platform operator differs from inventory".into());
+        }
     }
-    let operator = directory.join(&record.operator.name);
-    check_private_asset(&operator, &record.operator.sha256, record.operator.size)?;
-    if verify(&operator)? != record.operator.sha256 {
-        return Err("signed platform operator differs from inventory".into());
-    }
+    let selected_operator = if cfg!(target_arch = "aarch64") {
+        operators.arm64.unwrap_or(operators.amd64)
+    } else {
+        operators.amd64
+    };
     Ok(VerifiedPlatformCandidate {
         tools,
         product,
         product_inventory_bytes,
         operator_inventory_bytes: bytes,
-        operator_sha256: record.operator.sha256,
+        operator_sha256: selected_operator.sha256,
     })
 }
 
@@ -380,7 +398,7 @@ impl VerifiedPlatformCandidate {
 }
 
 fn check_candidate_pairing(args: &[String], inventory_sha: &str) -> Result<CheckedPlatformRelease> {
-    let candidate = verify_platform_candidate(args)?;
+    let candidate = verify_platform_candidate(args, Version::V1)?;
     if release::sha256(&candidate.operator_inventory_bytes) != inventory_sha {
         return Err("signed candidate inventory differs from the selected digest".into());
     }
@@ -393,7 +411,7 @@ fn check_platform_release(
     let [candidate @ .., product_admission, platform_admission] = args else {
         return Err("platform release verification requires both admission records".into());
     };
-    let candidate = verify_platform_candidate(candidate)?;
+    let candidate = verify_platform_candidate(candidate, Version::V1)?;
     let product_path = Path::new(product_admission);
     let product_bytes = read_private_record(product_path)?;
     let product = release::bind_product_admission(
@@ -515,10 +533,10 @@ impl VerificationTools {
         Ok(tools)
     }
     fn check_tools(&self) -> Result<()> {
-        for (path, expected, size) in [
-            (&self.cosign, COSIGN_SHA, 145688404),
-            (&self.gh, GH_SHA, 41070752),
-        ] {
+        if !cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
+            return Err("installer verifier architecture is unsupported".into());
+        }
+        for (path, (expected, size)) in [(&self.cosign, COSIGN_ANCHOR), (&self.gh, GH_ANCHOR)] {
             let (actual, count) = file_digest(path, size, true)?;
             if actual != expected || count != size {
                 return Err("installer verifier trust anchor differs".into());
