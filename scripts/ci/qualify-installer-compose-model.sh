@@ -2,8 +2,11 @@
 # Source-package/config-only gate. No daemon access, image pulls or release
 # authentication. Keep this installer 5.6.1 pin separate from other renderers.
 set -euo pipefail
-[[ $# == 1 && "$1" == /* && -d "${RUNNER_TEMP:?RUNNER_TEMP is required}" ]]
+[[ $# == 2 && "$1" == /* && "$2" == /* && -d "${RUNNER_TEMP:?RUNNER_TEMP is required}" ]]
 installer_target_dir="$1"
+installer_packager_source="$2"
+[[ -f "$installer_packager_source/deploy-config/bundles/selfhost.json" ]]
+unset MARTY_OPERATOR_TEST_PRODUCT_REPO
 installer_source_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 cd "$installer_source_root"
 umask 077
@@ -39,9 +42,17 @@ for installer_case in \
   if [[ "$installer_case" == installer_features::native_tests::* ]]; then
     installer_test_target=(--lib)
   fi
+  # Only the cases that assemble a new bundle need the pinned raw inputs.
+  installer_environment=(env)
+  case "$installer_case" in
+    packaged_source_installer_layers_keep_native_dependencies_and_exclude_setup_on_restart | \
+      installer_features::native_tests::native_compose_full_profile_keeps_restricted_issuance_credentials)
+      installer_environment+=("MARTY_OPERATOR_TEST_PRODUCT_REPO=$installer_packager_source")
+      ;;
+  esac
   installer_log="$installer_gate_dir/$installer_case.log"
   set +e
-  cargo +1.95.0 test --locked --manifest-path rust/crates/deployment-catalog/Cargo.toml --target-dir "$installer_target_dir" \
+  "${installer_environment[@]}" cargo +1.95.0 test --locked --manifest-path rust/crates/deployment-catalog/Cargo.toml --target-dir "$installer_target_dir" \
     -p marty-deployment-catalog "${installer_test_target[@]}" -- \
     --ignored --exact "$installer_case" --test-threads=1 --color never 2>&1 | tee "$installer_log"
   installer_status=("${PIPESTATUS[@]}")

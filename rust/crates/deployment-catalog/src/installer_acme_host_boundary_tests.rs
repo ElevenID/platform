@@ -340,11 +340,9 @@ fn boundary_fixture_with_staging(staging: bool) -> Boundary {
     files::set_permissions(&bundle, files::Permissions::from_mode(0o700)).unwrap();
     let layer = bundle.join(LAYER);
     files::create_dir_all(layer.parent().unwrap()).unwrap();
-    let layer_bytes = include_bytes!(concat!(
-        env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
-        "/deploy-config/compose/selfhost-installer/compose.acme.yml"
-    ));
-    private_file(&layer, layer_bytes, 0o644);
+    let layer_bytes =
+        files::read(crate::installer_compose::compose_fixture_path(LAYER)).unwrap();
+    private_file(&layer, &layer_bytes, 0o644);
     let image = format!(
         "ghcr.io/elevenid/marty-ui-oss/services@sha256:{}",
         "a".repeat(64)
@@ -376,7 +374,7 @@ fn boundary_fixture_with_staging(staging: bool) -> Boundary {
         project: state.journal().compose_project(),
         files: vec![BoundFile {
             path: layer,
-            sha256: sha(layer_bytes),
+            sha256: sha(&layer_bytes),
         }],
         bound_inputs: vec![BoundFile {
             path: authority_path,
