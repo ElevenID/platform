@@ -16,6 +16,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from verify_product_candidate import LEGACY_PRODUCT_REPOSITORY, PRODUCT_REPOSITORIES, read_json
+
 INDEX = "application/vnd.oci.image.index.v1+json"
 MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 MAX_BLOB = 16 * 1024 * 1024
@@ -50,7 +52,9 @@ def registry_blob(repository: str, reference: str, token: str,
 
 
 def verify_image(image: dict, product: str, version: str, source_sha: str,
-                 run_id: str, attempt: str) -> dict:
+                 run_id: str, attempt: str, *,
+                 producer_repository: str = LEGACY_PRODUCT_REPOSITORY) -> dict:
+    require(producer_repository in PRODUCT_REPOSITORIES, "unknown product producer repository")
     uri = image["uri"]
     require(re.fullmatch(r"ghcr\.io/elevenid/marty-(?:server|console)/[a-z-]+", uri)
             is not None and uri.startswith("ghcr.io/elevenid/" + product + "/"),
@@ -125,7 +129,7 @@ def verify_image(image: dict, product: str, version: str, source_sha: str,
             and args.get("build-arg:MARTY_UI_SHA") == source_sha
             and args.get("label:io.elevenid.product") == product
             and args.get("label:io.elevenid.qualification") == "unqualified"
-            and builder == f"https://github.com/ElevenID/marty-ui/actions/runs/{run_id}/attempts/{attempt}",
+            and builder == f"https://github.com/{producer_repository}/actions/runs/{run_id}/attempts/{attempt}",
             "BuildKit provenance source or producer differs")
     return {
         "role": image["role"], "uri": uri, "index_digest": image["digest"],
@@ -137,23 +141,37 @@ def verify_image(image: dict, product: str, version: str, source_sha: str,
     }
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--payload-report", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
-    report = json.loads(args.payload_report.read_text(encoding="utf-8"))
+def verify_report(report: dict, *, producer_repository: str = LEGACY_PRODUCT_REPOSITORY) -> dict:
+    require(producer_repository in PRODUCT_REPOSITORIES, "unknown product producer repository")
     require(report.get("schema") == "marty.product-candidate-payload-verification/v1"
             and report.get("result") == "pass", "payload report is not passing")
+    require(report.get("producer_repository", LEGACY_PRODUCT_REPOSITORY) == producer_repository,
+            "payload producer repository differs from the selected producer")
     product = report["product"]
     version = report.get("version", "0.1.0")
     images = [verify_image(image, product, version, report["source_sha"],
-                           report["producer_run_id"], report["producer_run_attempt"])
+                           report["producer_run_id"], report["producer_run_attempt"],
+                           producer_repository=producer_repository)
               for image in report["images"]]
-    result = {"schema": "marty.product-registry-verification/v1",
-              "product": product, "archive_sha256": report["archive_sha256"],
-              "images": sorted(images, key=lambda image: image["role"]),
-              "result": "pass"}
+    return {
+        "schema": "marty.product-registry-verification/v1",
+        **({"producer_repository": producer_repository}
+           if producer_repository != LEGACY_PRODUCT_REPOSITORY else {}),
+        "product": product, "archive_sha256": report["archive_sha256"],
+        "images": sorted(images, key=lambda image: image["role"]),
+        "result": "pass",
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--payload-report", type=Path, required=True)
+    parser.add_argument("--producer-repository", choices=PRODUCT_REPOSITORIES,
+                        default=LEGACY_PRODUCT_REPOSITORY)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    report = read_json(args.payload_report.read_bytes())
+    result = verify_report(report, producer_repository=args.producer_repository)
     with args.output.open("x", encoding="utf-8", newline="\n") as stream:
         json.dump(result, stream, sort_keys=True, indent=2)
         stream.write("\n")

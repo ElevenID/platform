@@ -18,6 +18,25 @@ pub(crate) enum PlanSource {
     Managed,
 }
 
+impl PlanSource {
+    pub(crate) fn layer(self) -> (&'static str, &'static [u8]) {
+        match self {
+            Self::Public => (
+                LAYER,
+                include_bytes!(
+                    concat!(env!("OUT_DIR"), "/operator-product-inputs/deploy-config/compose/selfhost-installer/compose.generation.yml")
+                ),
+            ),
+            Self::Managed => (
+                MANAGED_LAYER,
+                include_bytes!(
+                    concat!(env!("OUT_DIR"), "/operator-product-inputs/deploy-config/compose/selfhost-installer/compose.generation-managed.yml")
+                ),
+            ),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum GenerationPlan {
     Public(Box<PublicIngressPlan>),
@@ -167,20 +186,7 @@ impl GenerationPlan {
         }
     }
     pub(crate) fn layer(&self) -> (&'static str, &'static [u8]) {
-        match self {
-            Self::Public(_) => (
-                LAYER,
-                include_bytes!(
-                    concat!(env!("OUT_DIR"), "/operator-product-inputs/deploy-config/compose/selfhost-installer/compose.generation.yml")
-                ),
-            ),
-            Self::Managed(_) => (
-                MANAGED_LAYER,
-                include_bytes!(
-                    concat!(env!("OUT_DIR"), "/operator-product-inputs/deploy-config/compose/selfhost-installer/compose.generation-managed.yml")
-                ),
-            ),
-        }
+        self.source().layer()
     }
     pub(crate) fn environment(
         &self,

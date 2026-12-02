@@ -175,7 +175,9 @@ immutable v1.1.292 installer, builds the operator using only the seven staged
 inputs, and compares its CLI help to the frozen contract before checking out
 application fixtures. The same job compiles the operator test targets against
 that pinned fixture checkout and runs the frozen CLI suite. Test fixture paths
-are scoped to test compilation and invocation.
+are scoped to test compilation and invocation. Feature-profile bounds tests
+read both generation Compose overlays from the same signed inputs embedded
+in the operator. The other test-only files still come from the pinned checkout.
 
 Both Linux architectures replay native verification of the immutable
 application bundle in the standalone signed product test target. The target
