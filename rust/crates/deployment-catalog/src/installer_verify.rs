@@ -36,17 +36,33 @@ pub(crate) fn parse_bound_product_inventory(
     bytes: &[u8],
     journal: &crate::installer_state::Journal,
 ) -> Result<release::Inventory> {
+    use crate::installer_state::ExecutionScope;
+
+    let digest = release::sha256(bytes);
     let inventory = if journal.platform_selection_sha256().is_some() {
         release::parse_platform_product_inventory(bytes)?
-    } else if matches!(
-        journal.execution_scope(),
-        crate::installer_state::ExecutionScope::CandidateTest(_)
-    ) {
-        release::parse_nightly_inventory(bytes)?
     } else {
-        release::parse_inventory(bytes)?
+        match journal.execution_scope() {
+            ExecutionScope::CandidateTest(_) => release::parse_nightly_inventory(bytes)?,
+            ExecutionScope::AcceptanceOnly(scope)
+                if scope.authenticated_evidence_sha256.is_some() =>
+            {
+                if scope
+                    .authenticated_evidence()?
+                    .get("installer-inventory.json")
+                    != Some(&digest)
+                {
+                    return Err(
+                        "retained product inventory differs from authenticated acceptance evidence"
+                            .into(),
+                    );
+                }
+                release::parse_platform_product_inventory(bytes)?
+            }
+            _ => release::parse_inventory(bytes)?,
+        }
     };
-    if format!("sha256:{}", release::sha256(bytes)) != journal.identity().inventory_sha256
+    if format!("sha256:{digest}") != journal.identity().inventory_sha256
         || inventory.source_sha != journal.identity().source_sha
         || inventory.release_tag != journal.identity().release_tag
     {
@@ -757,6 +773,85 @@ impl VerificationTools {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_acceptance_inventory_requires_the_authenticated_producer_bytes() {
+        use crate::installer_state::{
+            AcceptanceScope, Identity, InstallerState, RuntimeBinding, RuntimeProfile,
+            ACCEPTANCE_AUTHENTICATED_EVIDENCE,
+        };
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/installer-candidate-records.json"
+        ))
+        .unwrap();
+        let historical = fixture["inventory"].as_str().unwrap().as_bytes();
+        let mut renamed: serde_json::Value = serde_json::from_slice(historical).unwrap();
+        renamed["repository"] = APPLICATION_REPOSITORY.into();
+        let renamed = serde_json::to_vec(&renamed).unwrap();
+        let inventory = release::parse_inventory_for(&renamed, APPLICATION_REPOSITORY).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        for (case, bytes, pin, accepted) in [
+            (
+                "renamed",
+                renamed.as_slice(),
+                Some(release::sha256(&renamed)),
+                true,
+            ),
+            (
+                "wrong-pin",
+                renamed.as_slice(),
+                Some(release::sha256(historical)),
+                false,
+            ),
+            ("legacy-renamed", renamed.as_slice(), None, false),
+            ("legacy-historical", historical, None, true),
+        ] {
+            let state = InstallerState::create_candidate_with_runtime(
+                &root.path().join(case),
+                Identity {
+                    source_sha: inventory.source_sha.clone(),
+                    release_tag: inventory.release_tag.clone(),
+                    inventory_sha256: format!("sha256:{}", release::sha256(bytes)),
+                },
+                RuntimeBinding {
+                    docker_host: "unix:///run/user/1000/docker.sock".into(),
+                    engine_id: "test-engine-12345678".into(),
+                    openbao_port: 18442,
+                    profile: RuntimeProfile::Rootless,
+                },
+                AcceptanceScope {
+                    authorization_sha256: "a".repeat(64),
+                    context_sha256: "b".repeat(64),
+                    consumption_id: "c".repeat(64),
+                    authenticated_evidence_sha256: pin.map(|digest| {
+                        ACCEPTANCE_AUTHENTICATED_EVIDENCE
+                            .into_iter()
+                            .map(|name| {
+                                let hash = if name == "installer-inventory.json" {
+                                    digest.clone()
+                                } else {
+                                    "a".repeat(64)
+                                };
+                                (name.into(), hash)
+                            })
+                            .collect()
+                    }),
+                },
+                uuid::Uuid::new_v4(),
+            )
+            .unwrap();
+            assert_eq!(
+                parse_bound_product_inventory(bytes, state.journal()).is_ok(),
+                accepted,
+                "{case}"
+            );
+        }
+    }
+
     use serde_json::json;
     use std::os::unix::ffi::OsStringExt;
     use std::os::unix::fs::{symlink, PermissionsExt};
