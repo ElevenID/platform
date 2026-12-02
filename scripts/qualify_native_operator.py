@@ -106,10 +106,12 @@ def stage_feature_fixtures(directory: Path, destination: Path, *, gh: Path, cosi
 
 
 def qualify(args: argparse.Namespace) -> str:
-    release = args.release_dir is not None
     nightly_bootstrap = args.check_nightly_bootstrap_contract
-    if nightly_bootstrap and (release or args.amd64_tests or args.arm64_smoke or args.product_inventory):
+    if nightly_bootstrap and (
+        args.release_dir is not None or args.amd64_tests or args.arm64_smoke or args.product_inventory
+    ):
         raise ValueError("nightly bootstrap qualification requires a checkout-free, unreleased build")
+    release = args.release_dir is not None
     static_target = None
     if args.arm64_smoke:
         if release:
@@ -282,10 +284,10 @@ def main() -> None:
     for flag in ("directory", "target-dir", "gh", "cosign"):
         parser.add_argument(f"--{flag}", type=Path, required=True)
     lanes = parser.add_mutually_exclusive_group()
-    lanes.add_argument("--amd64-tests", action="store_true", help="run the native amd64 fixture suites")
-    lanes.add_argument("--arm64-smoke", action="store_true", help="qualify an unreleased static native arm64 binary")
     lanes.add_argument("--check-nightly-bootstrap-contract", action="store_true",
                        help="verify a signed nightly's compiled bootstrap contract in an unreleased build")
+    lanes.add_argument("--amd64-tests", action="store_true", help="run the native amd64 fixture suites")
+    lanes.add_argument("--arm64-smoke", action="store_true", help="qualify an unreleased static native arm64 binary")
     parser.add_argument("--release-dir", type=Path, help="prepare a new directory of unsigned release subjects")
     parser.add_argument("--arm64-release-member", action="store_true",
                         help="prepare just the native arm64 member and verified product receipt")
