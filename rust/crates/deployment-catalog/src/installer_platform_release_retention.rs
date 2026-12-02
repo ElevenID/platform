@@ -548,6 +548,10 @@ pub(super) fn install_rootless(
         verify_retained_runtime(view, installation, &release.operator_sha256)?;
         verify_prepared_bundle(view, installation, &release)
     })?;
+    let bundle = installation
+        .join(DOWNLOADS)
+        .join("extracted/selfhost-prepared");
+    installer_prepare::validate_platform_ingress(&bundle)?;
     let observation =
         DockerRunner::from_binding(docker, &runtime.runtime, installation)?.preflight()?;
     crate::installer_compose::require_version(&observation.compose_version)?;
@@ -562,9 +566,7 @@ pub(super) fn install_rootless(
     crate::installer_command::provision_runtime(
         docker,
         installation,
-        &installation
-            .join(DOWNLOADS)
-            .join("extracted/selfhost-prepared"),
+        &bundle,
         &release.inventory,
         &mut state,
         crate::installer_command::RuntimeInvocation {
