@@ -12,7 +12,9 @@ import tempfile
 
 from stage_operator_product_inputs import RECEIPT, stage_inputs
 from verify_installer_provenance import PRODUCER_REPOSITORIES, REPOSITORY
-from verify_platform_operator import INVENTORY, OPERATOR, expected_inventory, require_static_operator
+from verify_platform_operator import (
+    INVENTORY, OPERATOR, OPERATORS, expected_inventory, release_identity, require_static_operator,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,14 +35,17 @@ def qualify(args: argparse.Namespace) -> str:
     if release:
         if args.test_product_repo is not None:
             raise ValueError("release preparation and product-fixture tests require separate invocations")
-        if os.name != "posix" or os.uname().sysname != "Linux" or os.uname().machine != "x86_64":
-            raise ValueError("operator release preparation requires Linux amd64")
+        architecture, machine, static_target = (
+            ("arm64", "aarch64", ARM64_TARGET) if args.arm64_release_member
+            else ("amd64", "x86_64", RELEASE_TARGET)
+        )
+        if os.name != "posix" or os.uname().sysname != "Linux" or os.uname().machine != machine:
+            raise ValueError(f"operator release preparation requires native Linux {architecture}")
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         if revision != args.platform_source_sha:
             raise ValueError("operator checkout differs from the selected platform revision")
         if subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT):
             raise ValueError("operator release checkout must be clean")
-        static_target = RELEASE_TARGET
     with tempfile.TemporaryDirectory(prefix="platform-operator-") as scratch:
         inputs = Path(scratch) / "inputs"
         stage_inputs(
@@ -70,7 +75,7 @@ def qualify(args: argparse.Namespace) -> str:
         profile = target / static_target / "release" if static_target else target / "debug"
         executable = profile / ("marty-deploy.exe" if os.name == "nt" else "marty-deploy")
         if release:
-            require_static_operator(executable)
+            require_static_operator(executable, architecture=architecture)
         if args.arm64_smoke:
             require_static_operator(executable, architecture="arm64")
             identity = subprocess.check_output([str(executable), "--build-identity"], cwd=scratch, text=True)
@@ -86,17 +91,17 @@ def qualify(args: argparse.Namespace) -> str:
             identity = subprocess.check_output([str(executable), "--build-identity"], cwd=scratch, text=True)
             if identity != f"{revision}:{args.platform_tag}\n":
                 raise ValueError("operator binary build identity differs")
+            selection = dict(source_sha=revision, tag=args.platform_tag, run_id=args.platform_run_id,
+                             run_attempt=args.platform_run_attempt, product_inputs_sha256=receipt_digest)
+            release_identity(**selection)
             output = args.release_dir.parent.resolve(strict=True) / args.release_dir.name
             output.mkdir(mode=0o700)
-            shutil.copyfile(executable, output / OPERATOR)
+            shutil.copyfile(executable, output / OPERATORS[architecture])
             shutil.copyfile(inputs / RECEIPT, output / RECEIPT)
-            inventory = expected_inventory(
-                output / OPERATOR, source_sha=revision, tag=args.platform_tag,
-                run_id=args.platform_run_id, run_attempt=args.platform_run_attempt,
-                product_inputs_sha256=receipt_digest,
-            )
-            with (output / INVENTORY).open("x", encoding="utf-8", newline="\n") as stream:
-                stream.write(json.dumps(inventory, sort_keys=True) + "\n")
+            if not args.arm64_release_member:
+                inventory = expected_inventory(output / OPERATOR, **selection)
+                with (output / INVENTORY).open("x", encoding="utf-8", newline="\n") as stream:
+                    stream.write(json.dumps(inventory, sort_keys=True) + "\n")
         if args.test_product_repo is not None:
             product = args.test_product_repo.resolve(strict=True)
             if not (product / "deploy-config/catalog/services.json").is_file():
@@ -134,6 +139,8 @@ def main() -> None:
     parser.add_argument("--test-product-repo", type=Path, help="compile and run tests with a pinned product fixture checkout")
     parser.add_argument("--arm64-smoke", action="store_true", help="qualify an unreleased static native arm64 binary")
     parser.add_argument("--release-dir", type=Path, help="prepare a new directory of unsigned release subjects")
+    parser.add_argument("--arm64-release-member", action="store_true",
+                        help="prepare just the native arm64 member and verified product receipt")
     for flag in ("platform-source-sha", "platform-tag"):
         parser.add_argument(f"--{flag}")
     for flag in ("platform-run-id", "platform-run-attempt"):
@@ -148,6 +155,8 @@ def main() -> None:
                args.platform_run_id, args.platform_run_attempt)
     if any(value is not None for value in release) and any(value is None for value in release):
         parser.error("release preparation requires the output directory, platform source, tag, run, and attempt")
+    if args.arm64_release_member and args.release_dir is None:
+        parser.error("an arm64 release member requires release preparation")
     try:
         receipt = qualify(args)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
