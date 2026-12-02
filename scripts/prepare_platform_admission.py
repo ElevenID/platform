@@ -31,9 +31,9 @@ OUTPUT = "platform-installer-admission.json"
 PHASES = ("staged", "published")
 
 
-def selected_run(client, *, repository, repository_id, workflow, source, run, attempt, active=False):
-    require(type(run) is int and 0 < run < 2**53 and type(attempt) is int and 0 < attempt < 2**53
-            and re.fullmatch(r"[0-9a-f]{40}", source), "invalid promotion or acceptance invocation")
+def selected_run(client, *, repository, repository_id, workflow, run, attempt, source=None, active=False):
+    require(type(run) is int and 0 < run < 2**53 and type(attempt) is int and 0 < attempt < 2**53,
+            "invalid promotion or acceptance invocation")
     record = client.request(f"repos/{repository}/actions/runs/{run}/attempts/{attempt}")
     identity = record.get("repository") or {}
     head = record.get("head_repository") or {}
@@ -42,11 +42,14 @@ def selected_run(client, *, repository, repository_id, workflow, source, run, at
             and head.get("id") == repository_id and head.get("full_name") in identities
             and type(record.get("id")) is int and record["id"] == run
             and type(record.get("run_attempt")) is int and record["run_attempt"] == attempt
-            and record.get("path") == workflow and record.get("head_sha") == source
+            and record.get("path") == workflow and isinstance(record.get("head_sha"), str)
+            and re.fullmatch(r"[0-9a-f]{40}", record["head_sha"])
+            and (source is None or record["head_sha"] == source)
             and record.get("head_branch") == "main" and record.get("event") == "workflow_dispatch"
             and record.get("status") == ("in_progress" if active else "completed")
             and record.get("conclusion") == (None if active else "success"),
             "promotion or acceptance is not the selected protected repository invocation")
+    return record
 
 
 def acquire_application_subject(client, repository, tag, name, destination, *, prerelease):
@@ -110,7 +113,9 @@ def verify_installed_report(client, *, directory, phase, evidence, receipt, oper
 
 
 def prepare(*, client, candidate, application_admission_sha, reports, gh, cosign, output,
-            promotion_source, promotion_run, promotion_attempt):
+            promotion_source, promotion_run, promotion_attempt, application_client=None):
+    if application_client is None:
+        application_client = client
     candidate.validate()
     require(os.name == "posix" and os.uname().sysname == "Linux" and os.uname().machine == "x86_64",
             "Platform promotion requires native Linux amd64")
@@ -132,14 +137,14 @@ def prepare(*, client, candidate, application_admission_sha, reports, gh, cosign
         require(receipt["schema"] == "elevenid.operator-product-inputs/v2" and signer in PRODUCER_REPOSITORIES
                 and len(tag) <= 160 and re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", tag),
                 "Platform promotion requires an independent stable application product")
-        identity = client.request(f"repositories/{REPOSITORY_ID}")
+        identity = application_client.request(f"repositories/{REPOSITORY_ID}")
         repository = identity.get("full_name")
         require(identity.get("id") == int(REPOSITORY_ID) and repository in PRODUCER_REPOSITORIES,
                 "retained application repository identity differs")
         app = scratch / "application"
         app.mkdir(mode=0o700)
-        inventory = acquire_application_subject(client, repository, tag, APP_INVENTORY, app, prerelease=False)
-        admission = acquire_application_subject(client, repository, f"operator-product-admission-{tag}",
+        inventory = acquire_application_subject(application_client, repository, tag, APP_INVENTORY, app, prerelease=False)
+        admission = acquire_application_subject(application_client, repository, f"operator-product-admission-{tag}",
                                                 APP_ADMISSION, app, prerelease=True)
 
         selected = platform / OPERATOR
@@ -157,7 +162,7 @@ def prepare(*, client, candidate, application_admission_sha, reports, gh, cosign
                 "verified Platform or application selection changed")
         references = read_json(admission.read_bytes())["acceptance"]
         for phase in PHASES:
-            verify_installed_report(client, directory=reports[phase], phase=phase, evidence=references[phase],
+            verify_installed_report(application_client, directory=reports[phase], phase=phase, evidence=references[phase],
                                     receipt=receipt, operator_digest=candidate.inventory_sha,
                                     repository=repository, gh=gh, cosign=cosign)
         record = {"schema": "elevenid.platform-installer-admission/v1", "repository": PLATFORM,
@@ -182,7 +187,9 @@ def main():
     candidate = Candidate(args.tag, args.source, args.run, args.attempt, args.inputs_sha, args.inventory_sha,
                           inventory_version=args.inventory_version)
     try:
+        application_token = os.environ.get("APPLICATION_ACCEPTANCE_READ_TOKEN")
         prepare(client=Github(os.environ.get("GH_TOKEN", "")), candidate=candidate,
+                application_client=Github(application_token) if application_token else None,
                 application_admission_sha=args.application_admission_sha,
                 reports={"staged": args.staged, "published": args.published},
                 gh=args.gh, cosign=args.cosign, output=args.output, promotion_source=args.promotion_source,
