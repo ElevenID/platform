@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -23,7 +24,38 @@ RELEASE_TARGET = "x86_64-unknown-linux-musl"
 ARM64_TARGET = "aarch64-unknown-linux-musl"
 
 
+DEVELOPMENT_CASES = (
+    "installer_development_image::tests::development_artifact_rejects_wrong_role_source_platform_and_unbound_build_facts",
+    "installer_development_image::tests::development_native_identity_accepts_config_or_exact_descriptor_without_repository_aliases",
+    "installer_development_image::tests::development_native_identity_rejects_image_platform_code_and_entrypoint_drift",
+    "installer_development_image::tests::development_readback_binds_exact_artifact_bytes_and_native_identity",
+    "installer_development_image::tests::development_archive_hash_is_checked_before_import_and_layer_changes_one_role",
+    "installer_compose_development_tests::local_development_layers_preserve_authenticated_original_and_refuse_replacement",
+)
+
+
+def qualify_development(cargo: list[str], build_options: list[str], env: dict[str, str], recipe: str) -> None:
+    result = subprocess.run(
+        [*cargo, "test", *build_options, "--features", "installer-development", "--lib", "--",
+         "--exact", "--color", "never", *DEVELOPMENT_CASES],
+        cwd=ROOT, env={**env, "MARTY_OPERATOR_DEVELOPMENT_RECIPE_SHA256": recipe},
+        stdout=subprocess.PIPE, text=True, encoding="utf-8",
+    )
+    print(result.stdout, end="", flush=True)
+    result.check_returncode()
+    lines = result.stdout.splitlines()
+    cases = sorted(line for line in lines if line.startswith("test ") and line.endswith(" ... ok"))
+    if cases != sorted(f"test {name} ... ok" for name in DEVELOPMENT_CASES):
+        raise ValueError("development qualification did not execute the reviewed case set")
+
+
 def qualify(args: argparse.Namespace) -> str:
+    recipe = args.development_recipe_sha256
+    if recipe is not None and (
+        args.test_product_repo is None or args.arm64_smoke or args.release_dir is not None
+        or re.fullmatch(r"[0-9a-f]{64}", recipe) is None
+    ):
+        raise ValueError("development qualification requires a SHA-256 and a non-release product fixture build")
     release = args.release_dir is not None
     static_target = None
     if args.arm64_smoke:
@@ -118,6 +150,8 @@ def qualify(args: argparse.Namespace) -> str:
             if not (product / "deploy-config/catalog/services.json").is_file():
                 raise ValueError("operator test fixtures require a product root with its service catalog")
             env["MARTY_OPERATOR_TEST_PRODUCT_REPO"] = str(product)
+            if recipe is not None:
+                qualify_development(cargo, build_options, env, recipe)
             recovery_build = Path(scratch) / "recovery-test-artifacts.json"
             with recovery_build.open("x", encoding="utf-8") as records:
                 subprocess.run(
@@ -154,6 +188,8 @@ def main() -> None:
     for flag in ("directory", "target-dir", "gh", "cosign"):
         parser.add_argument(f"--{flag}", type=Path, required=True)
     parser.add_argument("--test-product-repo", type=Path, help="compile and run tests with a pinned product fixture checkout")
+    parser.add_argument("--development-recipe-sha256",
+                        help="reviewed Signing Keys recipe digest for unsigned product fixture tests")
     parser.add_argument("--arm64-smoke", action="store_true", help="qualify an unreleased static native arm64 binary")
     parser.add_argument("--release-dir", type=Path, help="prepare a new directory of unsigned release subjects")
     parser.add_argument("--arm64-release-member", action="store_true",
