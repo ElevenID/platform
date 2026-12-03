@@ -555,12 +555,13 @@ fn install_inner(args: &[String], build_identity: &str, mode: InstallMode) -> Re
     };
     let testing = if mode == InstallMode::CandidateTest {
         let bytes = installer_verify::read_private_record(&o.admission)?;
-        let record = release::parse_inventory(&bytes)?;
+        let record = release::parse_nightly_inventory(&bytes)?;
         if record.source_sha != source
             || record.release_tag != version
             || record.artifact("marty-deploy-linux-amd64")?.sha256 != operator_sha
-            || tools.verify(
+            || tools.verify_application_asset(
                 &o.admission,
+                &record.repository,
                 release::build_workflow(version)?,
                 source,
                 record.build_run_id,
@@ -1288,11 +1289,7 @@ pub fn acme(args: &[String], build_identity: &str) -> Result<()> {
     {
         return Err("ACME continuation requires the exact retained release operator".into());
     }
-    let bytes = view.read_evidence("installer-inventory.json")?;
-    if format!("sha256:{}", release::sha256(&bytes)) != identity.inventory_sha256 {
-        return Err("retained installer inventory differs".into());
-    }
-    let inventory = release::parse_inventory(&bytes)?;
+    let inventory = installer_verify::read_product_inventory(&view)?;
     if inventory.source_sha != identity.source_sha
         || inventory.release_tag != identity.release_tag
         || inventory.artifact("marty-deploy-linux-amd64")?.sha256 != operator_sha
