@@ -11,6 +11,10 @@ import shutil
 import stat
 import subprocess
 import tempfile
+from time import monotonic
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import Request
 import zipfile
 
 from product_package_identity import PRODUCT_REPOSITORY_ID
@@ -62,13 +66,54 @@ class AnonymousGithub:
             return read_json(record.read_bytes())
 
 
-def extract_staged(archive: Path, directory: Path, candidate: Candidate, metadata: dict) -> dict:
+def staged_archive_size(candidate: Candidate, metadata: dict) -> int:
     size = metadata.get("size_in_bytes")
     digest = metadata.get("digest")
     bounds = candidate.asset_limits
     require(type(size) is int and 0 < size <= sum(bounds.values()) + 1024 * 1024
             and isinstance(digest, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", digest),
             "invalid staged Actions archive digest or size")
+    return size
+
+
+def download_staged_archive(client: Github, candidate: Candidate, metadata: dict, archive: Path) -> None:
+    """Get the original ZIP without sending the GitHub credential to artifact storage."""
+    size = staged_archive_size(candidate, metadata)
+    require(client.token, "GitHub credential is required")
+    request = Request(
+        f"https://api.github.com/{REPO}/actions/artifacts/{metadata['id']}/zip",
+        headers={"Authorization": f"Bearer {client.token}", "X-GitHub-Api-Version": "2026-03-10"},
+    )
+    try:
+        with client.api.open(request, timeout=30):
+            raise ValueError("GitHub did not redirect to Actions archive storage")
+    except HTTPError as error:
+        with error:
+            location = error.headers.get("Location", "")
+            require(error.code == 302, f"GitHub refused staged archive download ({error.code})")
+    target = urlsplit(location)
+    require(target.scheme == "https"
+            and re.fullmatch(r"productionresultssa[0-9]+\.blob\.core\.windows\.net", target.netloc)
+            and target.path and target.query and not target.fragment,
+            "invalid Actions archive storage redirect")
+    deadline = monotonic() + 180
+    try:
+        with client.api.open(Request(location), timeout=20) as response, archive.open("xb") as stream:
+            remaining = size
+            while chunk := response.read1(min(1024 * 1024, remaining + 1)):
+                remaining -= len(chunk)
+                require(remaining >= 0 and monotonic() <= deadline,
+                        "Actions archive download exceeded its size or time bound")
+                stream.write(chunk)
+            require(remaining == 0 and monotonic() <= deadline, "incomplete Actions archive download")
+    except (URLError, TimeoutError):
+        raise ValueError("Actions archive storage download failed") from None
+
+
+def extract_staged(archive: Path, directory: Path, candidate: Candidate, metadata: dict) -> dict:
+    size = staged_archive_size(candidate, metadata)
+    digest = metadata["digest"]
+    bounds = candidate.asset_limits
     local_file(archive, maximum=size)
     descriptor = os.open(archive, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, "rb") as stream:
@@ -119,7 +164,7 @@ def published_assets(client, candidate: Candidate) -> tuple[dict, dict]:
 def acquire(phase: str, destination: Path, candidate: Candidate, gh: Path, cosign: Path, *,
             archive: Path | None = None, token: str = "") -> dict:
     candidate.validate()
-    require(phase in ("staged", "published") and (archive is not None) == (phase == "staged"),
+    require(phase in ("staged", "published") and (archive is None or phase == "staged"),
             "only staged acquisition takes an original Actions archive")
     require(destination.is_absolute() and destination.parent.resolve(strict=True) == destination.parent,
             "candidate acquisition needs an absolute non-symlink output path")
@@ -132,8 +177,15 @@ def acquire(phase: str, destination: Path, candidate: Candidate, gh: Path, cosig
         directory = destination / "assets"
         directory.mkdir(mode=0o700)
         if phase == "staged":
-            metadata = candidate_artifact_metadata(Github(token), candidate)
-            origin = extract_staged(archive, directory, candidate, metadata)
+            client = Github(token)
+            metadata = candidate_artifact_metadata(client, candidate)
+            if archive is None:
+                with tempfile.TemporaryDirectory(prefix="archive-", dir=destination) as scratch:
+                    original = Path(scratch) / "candidate.zip"
+                    download_staged_archive(client, candidate, metadata, original)
+                    origin = extract_staged(original, directory, candidate, metadata)
+            else:
+                origin = extract_staged(archive, directory, candidate, metadata)
             assets = staged_assets(directory, candidate, gh, cosign)
         else:
             client = AnonymousGithub(destination)
@@ -174,7 +226,8 @@ def main() -> None:
         parser.add_argument(f"--{name}", required=True, type=int)
     for name in ("destination", "gh", "cosign"):
         parser.add_argument(f"--{name}", required=True, type=Path)
-    parser.add_argument("--archive", type=Path)
+    parser.add_argument("--archive", type=Path,
+                        help="existing original Actions ZIP (staged defaults to authenticated download)")
     parser.add_argument("--inventory-version", choices=(1, 2), default=1, type=int)
     args = parser.parse_args()
     candidate = Candidate(args.tag, args.source, args.run, args.attempt, args.inputs_sha, args.inventory_sha,
