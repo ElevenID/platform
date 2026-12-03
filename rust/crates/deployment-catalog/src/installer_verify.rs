@@ -165,7 +165,7 @@ fn text(path: &Path) -> Result<&str> {
 /// Verify the platform subjects and the separately signed stable application inventory.
 pub fn verify_platform_operator(args: &[String]) -> Result<()> {
     let (version, selected) = platform_inventory_args(args)?;
-    verify_platform_candidate(selected, version).map(|_| ())
+    verify_platform_candidate(selected, Some(version)).map(|_| ())
 }
 
 fn platform_inventory_args(args: &[String]) -> Result<(Version, &[String])> {
@@ -189,8 +189,11 @@ struct VerifiedPlatformCandidate {
 
 fn verify_platform_candidate(
     args: &[String],
-    version: Version,
+    version: Option<Version>,
 ) -> Result<VerifiedPlatformCandidate> {
+    if version.is_none() && !cfg!(target_arch = "x86_64") {
+        return Err("platform product installation currently requires native Linux amd64".into());
+    }
     let [directory, stage, gh, source, tag, run, attempt, product_digest, product_inventory] = args
     else {
         return Err("platform operator verification requires the exact paths and selection".into());
@@ -243,6 +246,10 @@ fn verify_platform_candidate(
     if verify(&inventory_path)? != crate::installer_release::sha256(&bytes) {
         return Err("platform operator inventory changed".into());
     }
+    let version = match version {
+        Some(version) => version,
+        None => Version::from_inventory(&bytes)?,
+    };
     let operators = platform_operator_inventory::parse(
         &bytes,
         version,
@@ -408,7 +415,7 @@ impl VerifiedPlatformCandidate {
 }
 
 fn check_candidate_pairing(args: &[String], inventory_sha: &str) -> Result<CheckedPlatformRelease> {
-    let candidate = verify_platform_candidate(args, Version::V1)?;
+    let candidate = verify_platform_candidate(args, None)?;
     if release::sha256(&candidate.operator_inventory_bytes) != inventory_sha {
         return Err("signed candidate inventory differs from the selected digest".into());
     }
@@ -474,7 +481,7 @@ fn check_product_admission(args: &[String]) -> Result<()> {
         return Err("product admission verification requires the exact candidate, admission, and selected digests".into());
     };
     let (version, selection) = platform_inventory_args(selection)?;
-    let candidate = verify_platform_candidate(selection, version)?;
+    let candidate = verify_platform_candidate(selection, Some(version))?;
     if release::sha256(&candidate.operator_inventory_bytes) != *operator_inventory_sha {
         return Err("signed candidate inventory differs from the selected digest".into());
     }
@@ -493,7 +500,7 @@ fn check_platform_release(
     let [candidate @ .., product_admission, platform_admission] = args else {
         return Err("platform release verification requires both admission records".into());
     };
-    let candidate = verify_platform_candidate(candidate, Version::V1)?;
+    let candidate = verify_platform_candidate(candidate, None)?;
     let product_bytes = verify_product_admission(&candidate, Path::new(product_admission), None)?;
     let platform_path = Path::new(platform_admission);
     let platform_bytes = read_private_record(platform_path)?;
