@@ -317,9 +317,9 @@ journey results from the staged and published acquisitions.
 The protected-main Publish immutable platform operator candidate workflow
 selects a successful operator build by its source, run and attempt. It
 authenticates the archived candidate against the selected application input
-receipt and operator inventory digests. It publishes those seven assets to
-the exact tag as an immutable prerelease, then re-downloads each asset
-anonymously and records its digest. A matching draft can resume after an
+receipt and operator inventory digests. It publishes seven assets for a
+version 1 inventory and ten for version 2 as an immutable prerelease at the
+exact tag. It then re-downloads each asset anonymously and records its digest. A matching draft can resume after an
 interruption. A matching immutable release is verified again. Conflicting
 tags, drafts and assets require reconciliation before publication.
 
@@ -329,6 +329,21 @@ Actions uses its repository token for release content. The archived
 publication receipt identifies the exact producer, release and assets for the
 deployment owner's published-phase acquisition. The installed-journey
 observer still acquires the candidate independently on the qualification host.
+
+For a new promotion preflight, pass `--check-current-origin` to the
+acquisition-to-observation binder. It compares the staged archive identity
+with its successful Actions attempt or checks the anonymous immutable release
+and its complete asset roster. Staged preflight uses `GH_TOKEN` for read-only
+Actions metadata. Historical verification can still bind retained records
+without requiring the Actions artifact to remain online.
+
+The protected Platform promotion producer requires the exact application
+admission and separately authenticated staged and published installed-journey
+reports for that pairing. It must bind both report digests and their workflow
+attempts to the selected operator inventory and application admission. Stable
+selection reads the resulting signed Platform admission from a separate
+installer-admission tag. The immutable operator prerelease remains available
+for exact historical verification.
 
 ## Shared identity crates
 
@@ -387,3 +402,20 @@ The application transport still owns fresh namespace initialization,
 credential provisioning, renewal and recovery. Its migration must compare the
 signed catalogs with the native operator contracts before any cluster writes
 and preserve the existing lifecycle tests.
+
+### Binding candidate acquisition to the retained installation
+
+Keep the acquisition directory and the native
+`verify-platform-release --observe-installed-candidate` output for each
+phase. Select both record digests independently from the acquisition and
+installed observation. Run `scripts/bind_platform_candidate_observation.py`
+with the phase, exact candidate build selection, both record digests and
+paths, and the same pinned gh and Cosign inputs used for acquisition. The
+command prints a bound checkpoint after authenticating the acquired
+operator subjects again and comparing the exact product and operator
+selections with the retained observation.
+
+Archive that checkpoint alongside the separate observations of fresh
+install, upgrade, rollback and recovery. It records Provisioning state
+and leaves installation readiness and live runtime qualification to
+those observed lifecycle results.
