@@ -24,6 +24,18 @@ case "$arch" in
     ;;
   *) exit 1 ;;
 esac
+case "${PRODUCT_INVENTORY_MODE:-}" in
+  installer)
+    inventory=installer-inventory.json
+    installer_subjects=(install.sh marty-deploy-linux-amd64)
+    ;;
+  product)
+    inventory=operator-product-inventory.json
+    installer_subjects=()
+    member+=(--product-inventory)
+    ;;
+  *) echo "Unsupported product inventory selection" >&2; exit 1 ;;
+esac
 [[ "$PRODUCT_REPOSITORY" == ElevenID/marty-ui || "$PRODUCT_REPOSITORY" == ElevenID/application ]]
 version='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 [[ "$PLATFORM_TAG" =~ $version && "$PRODUCT_TAG" =~ $version ]]
@@ -61,12 +73,15 @@ chmod 700 "$ROOT/gh"
 download_repository="$("$ROOT/gh" api repositories/1140864197 |
   python3 scripts/product_package_identity.py --producer-repository "$PRODUCT_REPOSITORY")"
 test "$("$ROOT/gh" release view "$PRODUCT_TAG" --repo "$download_repository" --json isImmutable --jq .isImmutable)" = true
-"$ROOT/gh" release download "$PRODUCT_TAG" --repo "$download_repository" --dir "$ROOT/assets" \
-  --pattern 'install.sh*' --pattern 'installer-inventory.json*' \
-  --pattern 'marty-deploy-linux-amd64*' --pattern 'prepared-selfhost-bundle.zip*' --pattern 'prepared-selfhost-images.json*'
+patterns=()
+for subject in "$inventory" prepared-selfhost-bundle.zip prepared-selfhost-images.json "${installer_subjects[@]}"; do
+  patterns+=(--pattern "$subject" --pattern "$subject.sigstore.json" --pattern "$subject.provenance.jsonl")
+done
+"$ROOT/gh" release download "$PRODUCT_TAG" --repo "$download_repository" --dir "$ROOT/assets" "${patterns[@]}"
 python3 scripts/qualify_native_operator.py --directory "$ROOT/assets" --target-dir "$ROOT/target" \
   --cosign "$ROOT/cosign" --gh "$ROOT/gh" --producer-repository "$PRODUCT_REPOSITORY" \
   --tag "$PRODUCT_TAG" --source-sha "$PRODUCT_SHA" --run-id "$PRODUCT_RUN" --run-attempt "$PRODUCT_ATTEMPT" \
   --release-dir "$ROOT/subjects" --platform-source-sha "$GITHUB_SHA" --platform-tag "$PLATFORM_TAG" \
   --platform-run-id "$GITHUB_RUN_ID" --platform-run-attempt "$GITHUB_RUN_ATTEMPT" "${member[@]}"
 printf '%s  %s\n' "$PRODUCT_INPUTS_SHA256" "$ROOT/subjects/operator-product-inputs.json" | sha256sum -c -
+printf 'PRODUCT_INVENTORY_NAME=%s\n' "$inventory" >> "$GITHUB_ENV"
