@@ -151,6 +151,8 @@ def test_hosted_fixture_replay_uses_the_same_packager_and_compose_inputs():
     replay = workflow[authenticated:native]
     assert "if: github.event_name == 'workflow_dispatch'" in replay
     assert "scripts/acquire_application_packager_inputs.py" in replay
+    assert "scripts/acquire_retained_application_packager_inputs.py" in replay
+    assert "retained-release)" in replay
     assert '--artifact-id "$FIXTURE_ARTIFACT"' in replay
     assert '--artifact-sha256 "$FIXTURE_ARTIFACT_SHA256"' in replay
     assert '--archive-sha256 "$FIXTURE_ARCHIVE_SHA256"' in replay
