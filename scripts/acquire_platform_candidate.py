@@ -66,22 +66,31 @@ class AnonymousGithub:
             return read_json(record.read_bytes())
 
 
-def staged_archive_size(candidate: Candidate, metadata: dict) -> int:
+def actions_archive_size(bounds: dict, metadata: dict) -> int:
     size = metadata.get("size_in_bytes")
     digest = metadata.get("digest")
-    bounds = candidate.asset_limits
     require(type(size) is int and 0 < size <= sum(bounds.values()) + 1024 * 1024
             and isinstance(digest, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", digest),
             "invalid staged Actions archive digest or size")
     return size
 
 
+def staged_archive_size(candidate: Candidate, metadata: dict) -> int:
+    return actions_archive_size(candidate.asset_limits, metadata)
+
+
 def download_staged_archive(client: Github, candidate: Candidate, metadata: dict, archive: Path) -> None:
+    download_actions_archive(client, REPO, metadata, candidate.asset_limits, archive)
+
+
+def download_actions_archive(client: Github, scope: str, metadata: dict, bounds: dict, archive: Path) -> None:
     """Get the original ZIP without sending the GitHub credential to artifact storage."""
-    size = staged_archive_size(candidate, metadata)
+    size = actions_archive_size(bounds, metadata)
+    require(scope in (REPO, APPLICATION_API), "invalid Actions archive repository")
+    require(type(metadata.get("id")) is int and 0 < metadata["id"] < 2**53, "invalid Actions artifact ID")
     require(client.token, "GitHub credential is required")
     request = Request(
-        f"https://api.github.com/{REPO}/actions/artifacts/{metadata['id']}/zip",
+        f"https://api.github.com/{scope}/actions/artifacts/{metadata['id']}/zip",
         headers={"Authorization": f"Bearer {client.token}", "X-GitHub-Api-Version": "2026-03-10"},
     )
     try:
@@ -111,9 +120,12 @@ def download_staged_archive(client: Github, candidate: Candidate, metadata: dict
 
 
 def extract_staged(archive: Path, directory: Path, candidate: Candidate, metadata: dict) -> dict:
-    size = staged_archive_size(candidate, metadata)
+    return extract_actions_archive(archive, directory, candidate.asset_limits, metadata)
+
+
+def extract_actions_archive(archive: Path, directory: Path, bounds: dict, metadata: dict) -> dict:
+    size = actions_archive_size(bounds, metadata)
     digest = metadata["digest"]
-    bounds = candidate.asset_limits
     local_file(archive, maximum=size)
     descriptor = os.open(archive, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, "rb") as stream:
