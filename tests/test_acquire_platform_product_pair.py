@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import sys
@@ -16,29 +17,35 @@ pytestmark = pytest.mark.skipif(os.name != "posix", reason="requires private POS
 
 @pytest.mark.parametrize("phase", ["staged", "published"])
 @pytest.mark.parametrize("match", [True, False])
+@pytest.mark.parametrize("bootstrap", [False, True])
 @pytest.mark.parametrize("inventory_version", [1, 2])
-def test_pair_requires_exact_platform_product_receipt(tmp_path, monkeypatch, phase, match, inventory_version):
+def test_pair_requires_exact_platform_product_receipt(
+    tmp_path, monkeypatch, phase, match, bootstrap, inventory_version,
+):
     tmp_path.chmod(0o700)
     root = tmp_path / "result"
     candidate = pair.Candidate("v0.1.3", "a" * 40, 123, 1, "b" * 64, "c" * 64,
                                inventory_version=inventory_version)
     archive = tmp_path / "staged.zip" if phase == "staged" else None
+    inputs = [{"path": pair.BOOTSTRAP_REQUIRED}] if bootstrap else [{"path": ".env.selfhost.production.example"}]
+    receipt = json.dumps({"inputs": inputs}).encode()
 
     def acquire(selected, output, operator, gh, cosign, *, archive=None, token=""):
         assert (selected, operator) == (phase, candidate)
         assert (archive is not None) == (phase == "staged")
         (output / "assets").mkdir(parents=True)
-        (output / "assets" / pair.RECEIPT).write_bytes(b"exact receipt")
+        (output / "assets" / pair.RECEIPT).write_bytes(receipt)
         return {"phase": phase, "operator_inventory_sha256": candidate.inventory_sha}
 
     def stage(directory, output, **selection):
         assert directory == root / "application"
         assert selection["product_inventory"] is True
+        assert selection["include_bootstrap_contract"] == bootstrap
         assert selection["producer_repository"] == "ElevenID/application"
         assert (selection["source_sha"], selection["tag"], selection["run_id"],
                 selection["run_attempt"]) == ("d" * 40, "v1.1.292", 456, 2)
         output.mkdir()
-        (output / pair.RECEIPT).write_bytes(b"exact receipt" if match else b"different receipt")
+        (output / pair.RECEIPT).write_bytes(receipt if match else receipt + b"\n")
         return {"inventory_sha256": "e" * 64}
 
     monkeypatch.setattr(pair, "acquire", acquire)

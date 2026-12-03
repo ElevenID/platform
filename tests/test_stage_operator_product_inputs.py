@@ -13,10 +13,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import stage_operator_product_inputs as operator_inputs
 
 
-def artifact(directory, *, bad_member=None):
+def artifact(directory, *, bad_member=None, bootstrap=False):
     archive = directory / operator_inputs.BUNDLE
     with zipfile.ZipFile(archive, "w") as bundle:
-        for name in operator_inputs.INPUT_PATHS:
+        paths = (*operator_inputs.INPUT_PATHS, operator_inputs.BOOTSTRAP_REQUIRED) if bootstrap else operator_inputs.INPUT_PATHS
+        for name in paths:
             member = zipfile.ZipInfo(operator_inputs.BUNDLE_PREFIX + name)
             member.create_system = 3
             mode = stat.S_IFLNK if name == bad_member else stat.S_IFREG
@@ -30,10 +31,11 @@ def artifact(directory, *, bad_member=None):
     }
 
 
-def test_stage_preserves_exact_inputs_and_original_release_identity(tmp_path, monkeypatch):
+@pytest.mark.parametrize("bootstrap", [False, True])
+def test_stage_preserves_exact_inputs_and_original_release_identity(tmp_path, monkeypatch, bootstrap):
     directory = tmp_path / "signed"
     directory.mkdir()
-    archive = artifact(directory)
+    archive = artifact(directory, bootstrap=bootstrap)
     inventory = {
         "repository": "ElevenID/marty-ui",
         "source_sha": "a" * 40,
@@ -57,7 +59,11 @@ def test_stage_preserves_exact_inputs_and_original_release_identity(tmp_path, mo
     assert receipt == json.loads((output / operator_inputs.RECEIPT).read_bytes())
     assert receipt["producer_repository"] == inventory["repository"]
     assert receipt["bundle_sha256"] == archive["sha256"]
-    assert {entry["path"] for entry in receipt["inputs"]} == set(operator_inputs.INPUT_PATHS)
+    expected_paths = set(operator_inputs.INPUT_PATHS)
+    if bootstrap:
+        expected_paths.add(operator_inputs.BOOTSTRAP_REQUIRED)
+    assert receipt["schema"] == "elevenid.operator-product-inputs/v1"
+    assert {entry["path"] for entry in receipt["inputs"]} == expected_paths
     for entry in receipt["inputs"]:
         assert (output / entry["path"]).read_bytes() == entry["path"].encode()
     assert not (output / "unselected").exists()
@@ -65,13 +71,14 @@ def test_stage_preserves_exact_inputs_and_original_release_identity(tmp_path, mo
         operator_inputs.stage_inputs(directory, output, **selection)
 
 
-def test_independent_product_stage_binds_its_inventory_and_receipt_version(tmp_path, monkeypatch):
+@pytest.mark.parametrize("bootstrap", [False, True])
+def test_independent_product_stage_binds_its_inventory_and_receipt_version(tmp_path, monkeypatch, bootstrap):
     directory = tmp_path / "signed"
     directory.mkdir()
     inventory = {
         "repository": "ElevenID/application", "source_sha": "a" * 40,
         "release_tag": "v1.2.3", "build_run_id": 42, "build_run_attempt": 2,
-        "artifacts": [artifact(directory)],
+        "artifacts": [artifact(directory, bootstrap=bootstrap)],
     }
     product_inventory = directory / operator_inputs.PRODUCT_INVENTORY
     product_inventory.write_text(json.dumps(inventory), encoding="utf-8")
@@ -91,6 +98,14 @@ def test_independent_product_stage_binds_its_inventory_and_receipt_version(tmp_p
     assert receipt["inventory_sha256"] == hashlib.sha256(product_inventory.read_bytes()).hexdigest()
     assert receipt["producer_repository"] == "ElevenID/application"
     assert receipt == json.loads((output / operator_inputs.RECEIPT).read_bytes())
+    assert (output / operator_inputs.BOOTSTRAP_REQUIRED).exists() == bootstrap
+    historical_output = tmp_path / "preserved"
+    preserved = operator_inputs.stage_inputs(
+        directory, historical_output, **selection, product_inventory=True, include_bootstrap_contract=False,
+    )
+    assert preserved["schema"] == receipt["schema"]
+    assert [entry["path"] for entry in preserved["inputs"]] == list(operator_inputs.INPUT_PATHS)
+    assert not (historical_output / operator_inputs.BOOTSTRAP_REQUIRED).exists()
 
 
 def test_bundle_digest_and_member_type_are_checked_again(tmp_path):

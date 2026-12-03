@@ -388,6 +388,19 @@ fn run() -> Result<(), String> {
         print!("{}", kubernetes_application_metadata(&args[1..])?);
         return Ok(());
     }
+    match (args.first().map(String::as_str), args.get(1..)) {
+        (Some("kubernetes-bootstrap-contract"), Some([])) => {
+            println!("{}", marty_deployment_catalog::kubernetes_secrets::bootstrap_contract()?);
+            return Ok(());
+        }
+        (Some("kubernetes-bootstrap-secrets"), Some([namespace])) if !namespace.starts_with('-') => {
+            return marty_deployment_catalog::kubernetes_secrets::apply_bootstrap(namespace);
+        }
+        (Some("kubernetes-bootstrap-contract" | "kubernetes-bootstrap-secrets"), _) => {
+            return Err("usage: marty-deploy kubernetes-bootstrap-contract | kubernetes-bootstrap-secrets NAMESPACE".into());
+        }
+        _ => (),
+    }
     if args
         .first()
         .is_some_and(|arg| arg == "kubernetes-secrets-contract")

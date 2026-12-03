@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[path = "../operator_product_inputs.rs"]
 mod operator_product_inputs;
 #[cfg(any(target_os = "linux", test))]
-use operator_product_inputs::PRODUCT_INPUT_PATHS;
+use operator_product_inputs::{product_paths, KUBERNETES_BOOTSTRAP_REQUIRED};
 
 pub type Result<T> = std::result::Result<T, String>;
 pub const REPOSITORY: &str = "ElevenID/marty-ui";
@@ -683,7 +683,6 @@ fn candidate(source: &str, tag: &str, run: u64, attempt: u64) -> Result<()> {
 }
 const INSTALLER_INVENTORY_SCHEMA: &str = "elevenid.installer-inventory/v1";
 const OPERATOR_PRODUCT_INVENTORY_SCHEMA: &str = "elevenid.operator-product-inventory/v1";
-const OPERATOR_PRODUCT_RECEIPT_V1: &str = "elevenid.operator-product-inputs/v1";
 const OPERATOR_PRODUCT_RECEIPT_V2: &str = "elevenid.operator-product-inputs/v2";
 
 pub fn parse_inventory(bytes: &[u8]) -> Result<Inventory> {
@@ -808,11 +807,14 @@ pub(crate) fn bind_operator_product(
     inventory_bytes: &[u8],
 ) -> Result<Inventory> {
     let receipt: OperatorProductReceipt = typed(decode(receipt_bytes, MAX_RECORD)?)?;
+    let bootstrap = receipt
+        .inputs
+        .iter()
+        .any(|input| input.path == KUBERNETES_BOOTSTRAP_REQUIRED);
+    let paths = product_paths(&receipt.schema, bootstrap)
+        .ok_or("unknown operator product receipt schema")?;
     require(
         matches!(
-            receipt.schema.as_str(),
-            OPERATOR_PRODUCT_RECEIPT_V1 | OPERATOR_PRODUCT_RECEIPT_V2
-        ) && matches!(
             receipt.producer_repository.as_str(),
             REPOSITORY | APPLICATION_REPOSITORY
         ) && sha256(receipt_bytes) == expected_receipt_digest
@@ -835,9 +837,9 @@ pub(crate) fn bind_operator_product(
     )?;
     let mut seen = BTreeSet::new();
     require(
-        receipt.inputs.len() == PRODUCT_INPUT_PATHS.len()
+        receipt.inputs.len() == paths.len()
             && receipt.inputs.iter().all(|input| {
-                PRODUCT_INPUT_PATHS.contains(&input.path.as_str())
+                paths.contains(input.path.as_str())
                     && seen.insert(input.path.as_str())
                     && sha(&input.sha256, 64)
                     && (1..=1024 * 1024).contains(&input.size)
@@ -1176,7 +1178,7 @@ mod tests {
             "build_run_attempt": inventory["build_run_attempt"],
             "inventory_sha256": sha256(inventory_bytes),
             "bundle_sha256": "d".repeat(64),
-            "inputs": PRODUCT_INPUT_PATHS.iter().map(|path| {
+            "inputs": operator_product_inputs::PRODUCT_INPUT_PATHS.iter().map(|path| {
                 json!({"path": path, "sha256": "e".repeat(64), "size": 20})
             }).collect::<Vec<_>>(),
         })
@@ -1261,6 +1263,43 @@ mod tests {
             let incorrect = bytes(&receipt);
             assert!(
                 bind_operator_product(&incorrect, &sha256(&incorrect), &wrong_subject).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn bootstrap_contract_does_not_change_the_receipt_inventory_format() {
+        for independent in [false, true] {
+            let mut inventory = inventory();
+            inventory["release_tag"] = json!("v1.2.3");
+            if independent {
+                inventory["schema"] = json!(OPERATOR_PRODUCT_INVENTORY_SCHEMA);
+                inventory["artifacts"].as_array_mut().unwrap().drain(..2);
+            }
+            let inventory_bytes = bytes(&inventory);
+            let mut receipt = operator_receipt(&inventory, &inventory_bytes);
+            if independent {
+                receipt["schema"] = json!(OPERATOR_PRODUCT_RECEIPT_V2);
+            }
+            let bootstrap = json!({
+                "path": KUBERNETES_BOOTSTRAP_REQUIRED, "sha256": "a".repeat(64), "size": 23
+            });
+            receipt["inputs"]
+                .as_array_mut()
+                .unwrap()
+                .push(bootstrap.clone());
+            let selected = bytes(&receipt);
+            assert!(bind_operator_product(&selected, &sha256(&selected), &inventory_bytes).is_ok());
+
+            let mut changed = receipt.clone();
+            changed["inputs"].as_array_mut().unwrap()[0]["path"] = json!("unexpected.json");
+            let changed = bytes(&changed);
+            assert!(bind_operator_product(&changed, &sha256(&changed), &inventory_bytes).is_err());
+
+            receipt["inputs"].as_array_mut().unwrap()[0] = bootstrap;
+            let duplicated = bytes(&receipt);
+            assert!(
+                bind_operator_product(&duplicated, &sha256(&duplicated), &inventory_bytes).is_err()
             );
         }
     }

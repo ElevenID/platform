@@ -33,8 +33,8 @@ INPUT_PATHS = (
 
 
 def read_bundle_inputs(bundle_path: Path, expected: dict, *, paths=INPUT_PATHS,
-                       description: str = "operator") -> dict[str, bytes]:
-    prefix_paths = {BUNDLE_PREFIX + path: path for path in paths}
+                       description: str = "operator", optional=()) -> dict[str, bytes]:
+    prefix_paths = {BUNDLE_PREFIX + path: path for path in (*paths, *optional)}
     with bundle_path.open("rb") as stream:
         if (stream.seek(0, 2) != expected["size"] or expected["size"] > ARTIFACT_LIMITS[BUNDLE]):
             raise ValueError("authenticated operator bundle size differs")
@@ -53,14 +53,14 @@ def read_bundle_inputs(bundle_path: Path, expected: dict, *, paths=INPUT_PATHS,
                         or not 0 < member.file_size <= MAX_INPUT_BYTES):
                     raise ValueError(f"invalid {description} input member: {relative}")
                 inputs[relative] = bundle.read(member)
-    if inputs.keys() != set(paths):
+    if not set(paths).issubset(inputs):
         raise ValueError(f"authenticated bundle lacks the required {description} inputs")
     return inputs
 
 
 def stage_inputs(directory: Path, output: Path, *, source_sha: str, tag: str, run_id: int,
                  run_attempt: int, gh: Path, cosign: Path, producer_repository: str = REPOSITORY,
-                 product_inventory: bool = False) -> dict:
+                 product_inventory: bool = False, include_bootstrap_contract: bool = True) -> dict:
     """Verify the selected stable inventory, then write the reviewed input subset.
 
     Keep the source private and exclude concurrent writers, as verify_release requires.
@@ -74,6 +74,7 @@ def stage_inputs(directory: Path, output: Path, *, source_sha: str, tag: str, ru
         directory, output, inventory,
         inventory_name=PRODUCT_INVENTORY if product_inventory else INVENTORY,
         receipt_version=2 if product_inventory else 1,
+        include_bootstrap_contract=include_bootstrap_contract,
     )
 
 
@@ -88,9 +89,12 @@ def stage_nightly_test_inputs(directory: Path, output: Path, *, source_sha: str,
 
 
 def write_verified_inputs(directory: Path, output: Path, inventory: dict, *,
-                          inventory_name: str = INVENTORY, receipt_version: int = 1) -> dict:
+                          inventory_name: str = INVENTORY, receipt_version: int = 1,
+                          include_bootstrap_contract: bool = True) -> dict:
     archive = next(entry for entry in inventory["artifacts"] if entry["name"] == BUNDLE)
-    inputs = read_bundle_inputs(directory / BUNDLE, archive)
+    optional = (BOOTSTRAP_REQUIRED,) if include_bootstrap_contract else ()
+    inputs = read_bundle_inputs(directory / BUNDLE, archive, optional=optional)
+    paths = (*INPUT_PATHS, BOOTSTRAP_REQUIRED) if BOOTSTRAP_REQUIRED in inputs else INPUT_PATHS
     with (directory / inventory_name).open("rb") as stream:
         inventory_digest = hashlib.file_digest(stream, "sha256").hexdigest()
     receipt = {
@@ -104,7 +108,7 @@ def write_verified_inputs(directory: Path, output: Path, inventory: dict, *,
         "bundle_sha256": archive["sha256"],
         "inputs": [
             {"path": name, "sha256": hashlib.sha256(inputs[name]).hexdigest(), "size": len(inputs[name])}
-            for name in INPUT_PATHS
+            for name in paths
         ],
     }
     if output.name in {"", ".."}:

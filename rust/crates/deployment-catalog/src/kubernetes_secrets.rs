@@ -11,6 +11,10 @@ const SPEC: &str = include_str!(concat!(
     env!("OUT_DIR"),
     "/operator-product-inputs/deploy-config/catalog/kubernetes-secrets.json"
 ));
+const BOOTSTRAP_REQUIRED: &str = include_str!(concat!(
+    env!("OUT_DIR"),
+    "/operator-product-inputs/deploy-config/catalog/kubernetes-bootstrap-required.json"
+));
 const LIMIT: u64 = 1024 * 1024;
 // Catalog template slots are URI password components, not whole URLs. Percent
 // signs are data too: a password containing "%40" must reach the server as
@@ -264,23 +268,9 @@ pub fn apply(
     namespace: &str,
     captured: Option<&str>,
 ) -> Result<()> {
-    if namespace.is_empty()
-        || namespace.len() > 63
-        || !namespace
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        || namespace.starts_with('-')
-        || namespace.ends_with('-')
-    {
-        return Err("Invalid Kubernetes namespace".into());
-    }
+    validate_namespace(namespace)?;
     let spec = specification();
-    let mut mandatory: Vec<String> = spec["required"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap().to_owned())
-        .collect();
+    let mut mandatory = compiled_requirements(&spec);
     let ids = catalog.required_input_ids(stack)?;
     if ids.is_empty() {
         return Err("Deployment catalog returned no required secrets.".into());
@@ -303,7 +293,75 @@ pub fn apply(
             return Err("Deployment catalog required secrets changed after preflight".into());
         }
     }
-    let mut names = input_names(&spec);
+    apply_with_requirements(&spec, namespace, &mandatory)
+}
+
+fn validate_namespace(namespace: &str) -> Result<()> {
+    if namespace.is_empty()
+        || namespace.len() > 63
+        || !namespace
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        || namespace.starts_with('-')
+        || namespace.ends_with('-')
+    {
+        return Err("Invalid Kubernetes namespace".into());
+    }
+    Ok(())
+}
+
+fn compiled_requirements(spec: &Value) -> Vec<String> {
+    spec["required"].as_array().unwrap().iter()
+        .map(|value| value.as_str().unwrap().to_owned()).collect()
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BootstrapRequirements {
+    schema: String,
+    stack: String,
+    required: Vec<String>,
+}
+
+fn validate_bootstrap_requirements(raw: &str, spec: &Value) -> Result<BootstrapRequirements> {
+    if raw.is_empty() {
+        return Err("This operator was built without the signed Kubernetes bootstrap requirement".into());
+    }
+    let required: BootstrapRequirements = serde_json::from_str(raw)
+        .map_err(|_| "Invalid signed Kubernetes bootstrap requirement".to_owned())?;
+    if required.schema != "marty.kubernetes-bootstrap-required/v1"
+        || required.stack != "kubernetes-production"
+        || !required.required.windows(2).all(|pair| pair[0] < pair[1])
+        || !required.required.iter().all(|name| {
+            name.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
+                && name.bytes().all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+        })
+        || !compiled_requirements(spec).iter().all(|name| required.required.binary_search(name).is_ok())
+    {
+        return Err("Signed Kubernetes bootstrap requirement differs from the compiled contract".into());
+    }
+    Ok(required)
+}
+
+pub fn bootstrap_contract() -> Result<Value> {
+    let spec = specification();
+    let required = validate_bootstrap_requirements(BOOTSTRAP_REQUIRED, &spec)?;
+    Ok(json!({
+        "schema": required.schema,
+        "stack": required.stack,
+        "required": required.required,
+    }))
+}
+
+pub fn apply_bootstrap(namespace: &str) -> Result<()> {
+    validate_namespace(namespace)?;
+    let spec = specification();
+    let required = validate_bootstrap_requirements(BOOTSTRAP_REQUIRED, &spec)?;
+    apply_with_requirements(&spec, namespace, &required.required)
+}
+
+fn apply_with_requirements(spec: &Value, namespace: &str, mandatory: &[String]) -> Result<()> {
+    let mut names = input_names(spec);
     names.extend(mandatory.iter().cloned());
     names.sort();
     names.dedup();
@@ -311,7 +369,7 @@ pub fn apply(
         .into_iter()
         .map(|name| resolve(&name).map(|value| (name, value)))
         .collect::<Result<_>>()?;
-    publish(&spec, namespace, &values, &mandatory, |secret| {
+    publish(spec, namespace, &values, mandatory, |secret| {
         let mut child = Command::new("kubectl")
             .args(["apply", "-f", "-"])
             .stdin(Stdio::piped())
@@ -352,6 +410,31 @@ mod tests {
             .map(|v| v.as_str().unwrap().into())
             .collect();
         (spec, values, mandatory)
+    }
+
+    #[test]
+    fn standalone_bootstrap_requires_the_signed_roster_and_compiled_inputs() {
+        let spec = json!({"required": ["COMPILED_INPUT"]});
+        let raw = |required: &[&str]| {
+            json!({
+                "schema": "marty.kubernetes-bootstrap-required/v1",
+                "stack": "kubernetes-production",
+                "required": required,
+            })
+            .to_string()
+        };
+        let valid = raw(&["COMPILED_INPUT", "LEGACY_INPUT"]);
+        let required = validate_bootstrap_requirements(&valid, &spec).unwrap();
+        assert_eq!(required.required, ["COMPILED_INPUT", "LEGACY_INPUT"]);
+        for invalid in [
+            String::new(),
+            raw(&["LEGACY_INPUT"]),
+            raw(&["COMPILED_INPUT", "COMPILED_INPUT"]),
+            raw(&["LEGACY_INPUT", "COMPILED_INPUT"]),
+            raw(&[";COMMAND", "COMPILED_INPUT"]),
+        ] {
+            assert!(validate_bootstrap_requirements(&invalid, &spec).is_err());
+        }
     }
 
     #[test]

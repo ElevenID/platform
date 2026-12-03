@@ -16,7 +16,7 @@ from product_package_identity import (
     PRODUCT_REPOSITORIES, product_repository_route,
 )
 from publish_platform_candidate import Candidate, PROOFS, RECEIPT, anonymous_download, digest
-from stage_operator_product_inputs import stage_inputs
+from stage_operator_product_inputs import BOOTSTRAP_REQUIRED, stage_inputs
 from verify_product_candidate import require
 from verify_stable_installer import ARTIFACT_LIMITS, PRODUCT_INVENTORY
 
@@ -84,14 +84,17 @@ def acquire_pair(phase: str, destination: Path, candidate: Candidate, gh: Path, 
         application = destination / "application"
         application.mkdir(mode=0o700)
         origin = application_assets(application, application_repository, application_tag)
+        authenticated_receipt = (operator / "assets" / RECEIPT).read_bytes()
+        input_paths = {entry["path"] for entry in json.loads(authenticated_receipt)["inputs"]}
         with tempfile.TemporaryDirectory(prefix="rebuilt-inputs-", dir=destination) as scratch:
             output = Path(scratch) / "inputs"
             selected = stage_inputs(
                 application, output, source_sha=application_source, tag=application_tag,
                 run_id=application_run, run_attempt=application_attempt, gh=gh, cosign=cosign,
                 producer_repository=application_repository, product_inventory=True,
+                include_bootstrap_contract=BOOTSTRAP_REQUIRED in input_paths,
             )
-            require((output / RECEIPT).read_bytes() == (operator / "assets" / RECEIPT).read_bytes(),
+            require((output / RECEIPT).read_bytes() == authenticated_receipt,
                     "Platform operator and application input receipts differ")
         record = {
             "schema": "elevenid.platform-product-pair-acquisition/v1",
