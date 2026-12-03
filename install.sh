@@ -442,6 +442,13 @@ main() (
         product_promotion_run=$(run_field "$product_admission" promotion_run_id)
         product_promotion_attempt=$(run_field "$product_admission" promotion_run_attempt)
         verify "$product_admission" installer-promote.yml "$product_promotion" "$product_promotion_run" "$product_promotion_attempt" "$product_repo"
+        if [ "$product_admission_schema" = elevenid.operator-product-admission/v1 ]; then
+            "$jq" -ne --slurpfile product "$product_admission" --slurpfile platform "$promotion" '
+                ($product | length == 1) and ($platform | length == 1)
+                and ($product[0].acceptance | type == "object")
+                and $product[0].acceptance == $platform[0].acceptance
+            ' >/dev/null || fail 'Platform admission does not match the application installed report references'
+        fi
         signed_download "$product_base/$product_tag/$product_inventory_name.json" "$product_inventory" 65536
         [ "$(digest "$product_inventory")" = "$product_inventory_sha" ] || fail 'Application inventory differs from its signed selection'
         verify "$product_inventory" cd.yml "$product_source" "$product_run" "$product_attempt" "$product_repo"

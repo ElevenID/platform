@@ -168,7 +168,7 @@ pub(crate) struct PlatformAdmission {
     acceptance: Acceptance,
 }
 
-/// Bind promotion to the exact platform inventory and historical product admission.
+/// Bind promotion to the exact Platform inventory and selected product admission.
 /// Callers must independently authenticate each subject and its signing role.
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn bind_platform_admission(
@@ -191,6 +191,16 @@ pub(crate) fn bind_platform_admission(
         "platform admission differs from the selected release or its promotion",
     )?;
     validate_acceptance(&record.acceptance)?;
+    let product = decode(product_admission_bytes, MAX_RECORD)?;
+    if product.get("schema").and_then(serde_json::Value::as_str)
+        == Some(INDEPENDENT_PRODUCT_ADMISSION_SCHEMA)
+    {
+        let product: IndependentProductAdmission = typed(product)?;
+        require(
+            record.acceptance == product.acceptance,
+            "Platform admission does not match the application installed report references",
+        )?;
+    }
     Ok(record)
 }
 
@@ -941,6 +951,9 @@ fn bind_admission_inventory(a: &Admission, inv: &Inventory, inventory_bytes: &[u
 }
 
 #[cfg(any(target_os = "linux", test))]
+const INDEPENDENT_PRODUCT_ADMISSION_SCHEMA: &str = "elevenid.operator-product-admission/v1";
+
+#[cfg(any(target_os = "linux", test))]
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IndependentProductAdmission {
@@ -985,7 +998,7 @@ pub(crate) fn bind_product_admission(
     if inventory.schema == OPERATOR_PRODUCT_INVENTORY_SCHEMA {
         let admission: IndependentProductAdmission = typed(decode(admission_bytes, MAX_RECORD)?)?;
         require(
-            admission.schema == "elevenid.operator-product-admission/v1"
+            admission.schema == INDEPENDENT_PRODUCT_ADMISSION_SCHEMA
                 && admission.status == "accepted"
                 && admission.repository == inventory.repository
                 && admission.source_sha == inventory.source_sha
@@ -1298,6 +1311,26 @@ mod tests {
 
             let signer = bind(&accepted, platform_inventory).unwrap();
             assert_eq!(signer.promotion_run_id, 99);
+            let product_admission = bytes(&accepted);
+            let mut platform_admission = json!({
+                "schema": "elevenid.platform-installer-admission/v1",
+                "repository": PLATFORM_REPOSITORY,
+                "platform": "linux/amd64",
+                "status": "accepted",
+                "operator_inventory_sha256": sha256(platform_inventory),
+                "product_admission_sha256": sha256(&product_admission),
+                "promotion_source_sha": "e".repeat(40),
+                "promotion_run_id": 120,
+                "promotion_run_attempt": 2,
+                "acceptance": accepted["acceptance"],
+            });
+            bind_platform_admission(&bytes(&platform_admission), platform_inventory, &product_admission)
+                .unwrap();
+            platform_admission["acceptance"]["published"]["run_attempt"] = json!(3);
+            assert!(
+                bind_platform_admission(&bytes(&platform_admission), platform_inventory, &product_admission)
+                    .is_err()
+            );
             assert!(parse_admission(&bytes(&accepted)).is_err());
             assert!(
                 bind_product_admission(&bytes(&accepted), &legacy, &legacy_bytes, platform_inventory)
