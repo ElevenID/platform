@@ -950,11 +950,11 @@ fn observe_expired_joint(
 
 /// Read a pending renewal under the installation lock without granting
 /// generation, operator selection, or runtime mutation authority.
-pub(crate) fn observe_pending_expired_joint(
+fn pending_expired_joint_session(
     view: &LockedInspection,
     installation: &Path,
     docker: &Path,
-) -> Result<Value> {
+) -> Result<(Attempt, SavedSession, Value)> {
     view.require_path_binding(installation)?;
     crate::installer_lifecycle::require_recorded_running_intent(view, installation)?;
     crate::installer_root_retirement::require_no_pending_for_generation(view)?;
@@ -987,7 +987,7 @@ pub(crate) fn observe_pending_expired_joint(
         plan.validate_before_producer(installation, &selected, now()?)?;
     }
     view.require_unchanged()?;
-    Ok(json!({
+    let observed = json!({
         "selected_sequence": selected.sequence(),
         "selected_attempt": selected.attempt(),
         "selected_binding_sha256": selected.sha256()?,
@@ -997,7 +997,31 @@ pub(crate) fn observe_pending_expired_joint(
         "joint_record_sha256": digest,
         "configuration_sha256": saved.configuration_sha256,
         "resources_sha256": hash(&encode(&resources)?),
-    }))
+    });
+    Ok((scope, saved, observed))
+}
+
+pub(crate) fn observe_pending_expired_joint(
+    view: &LockedInspection,
+    installation: &Path,
+    docker: &Path,
+) -> Result<Value> {
+    pending_expired_joint_session(view, installation, docker).map(|(_, _, observation)| observation)
+}
+
+pub(crate) fn checkpoint_stop_expired_joint(
+    state: &mut LockedMaintenance,
+    installation: &Path,
+    docker: &Path,
+) -> Result<ComposeReceipt> {
+    let (scope, saved, _) =
+        pending_expired_joint_session(state.inspection(), installation, docker)?;
+    let runtime = state.journal().runtime().ok_or(REFUSED)?;
+    let mut inputs = saved.inputs.clone();
+    inputs.services.clear();
+    let (session, _) = observe_expired_joint(docker, runtime, &saved, inputs)?;
+    let operation = operation(state.inspection(), scope, "operator-checkpoint-stop")?;
+    session.stop_retained_generation_runtime(state, &operation)
 }
 
 fn creation_authority(
