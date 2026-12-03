@@ -10,9 +10,11 @@ import re
 import shutil
 import subprocess
 import tempfile
+import zipfile
 
 from stage_operator_product_inputs import (
-    BUNDLE, RECEIPT, read_bundle_inputs, stage_inputs, stage_nightly_test_inputs,
+    BOOTSTRAP_REQUIRED, BUNDLE, RECEIPT, read_bundle_inputs, stage_inputs,
+    stage_nightly_bootstrap_inputs, stage_nightly_test_inputs,
 )
 from verify_installer_provenance import PRODUCER_REPOSITORIES, REPOSITORY, verify_subject
 from verify_stable_installer import INVENTORY as PRODUCT_INVENTORY
@@ -164,6 +166,11 @@ def stage_feature_fixtures(directory: Path, destination: Path, *, gh: Path, cosi
 
 
 def qualify(args: argparse.Namespace) -> str:
+    nightly_bootstrap = args.check_nightly_bootstrap_contract
+    if nightly_bootstrap and (
+        args.release_dir is not None or args.amd64_tests or args.arm64_smoke or args.product_inventory
+    ):
+        raise ValueError("nightly bootstrap qualification requires a checkout-free, unreleased build")
     release = args.release_dir is not None
     recipe = args.development_recipe_sha256
     if recipe is not None and (not args.amd64_tests or release or re.fullmatch(r"[0-9a-f]{64}", recipe) is None):
@@ -191,12 +198,14 @@ def qualify(args: argparse.Namespace) -> str:
             raise ValueError("operator release checkout must be clean")
     with tempfile.TemporaryDirectory(prefix="platform-operator-") as scratch:
         inputs = Path(scratch) / "inputs"
-        product_receipt = stage_inputs(
-            args.directory, inputs, source_sha=args.source_sha, tag=args.tag,
-            run_id=args.run_id, run_attempt=args.run_attempt, gh=args.gh,
-            cosign=args.cosign, producer_repository=args.producer_repository,
-            product_inventory=args.product_inventory,
-        )
+        selection = dict(source_sha=args.source_sha, tag=args.tag, run_id=args.run_id,
+                         run_attempt=args.run_attempt, gh=args.gh, cosign=args.cosign,
+                         producer_repository=args.producer_repository)
+        if nightly_bootstrap:
+            product_receipt = stage_nightly_bootstrap_inputs(args.directory, inputs, **selection)
+        else:
+            product_receipt = stage_inputs(args.directory, inputs, **selection,
+                                           product_inventory=args.product_inventory)
         receipt_digest = hashlib.sha256((inputs / RECEIPT).read_bytes()).hexdigest()
         env = os.environ.copy()
         for name in ("MARTY_DEPLOY_SOURCE_SHA", "MARTY_DEPLOY_RELEASE_TAG", "MARTY_OPERATOR_TEST_PRODUCT_REPO"):
@@ -236,6 +245,8 @@ def qualify(args: argparse.Namespace) -> str:
             output = subprocess.check_output([str(executable), *arguments, "--help"], cwd=scratch)
             if output.decode("utf-8") != expected[command]:
                 raise ValueError(f"native operator help differs for {command}")
+        if nightly_bootstrap:
+            verify_embedded_bootstrap_contract(executable, inputs / BOOTSTRAP_REQUIRED, Path(scratch))
         if release:
             identity = subprocess.check_output([str(executable), "--build-identity"], cwd=scratch, text=True)
             if identity != f"{revision}:{args.platform_tag}\n":
@@ -330,11 +341,23 @@ def qualify(args: argparse.Namespace) -> str:
     return receipt_digest
 
 
+def verify_embedded_bootstrap_contract(executable: Path, requirement: Path, scratch: Path) -> None:
+    identity = subprocess.check_output([str(executable), "--build-identity"], cwd=scratch)
+    if identity != b"unknown:unreleased\n":
+        raise ValueError("nightly bootstrap operator must have an unreleased build identity")
+    expected = json.loads(requirement.read_bytes())
+    output = subprocess.check_output([str(executable), "kubernetes-bootstrap-contract"], cwd=scratch)
+    if json.loads(output) != expected:
+        raise ValueError("native operator bootstrap contract differs from the signed nightly")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("directory", "target-dir", "gh", "cosign"):
         parser.add_argument(f"--{flag}", type=Path, required=True)
     lanes = parser.add_mutually_exclusive_group()
+    lanes.add_argument("--check-nightly-bootstrap-contract", action="store_true",
+                       help="verify a signed nightly's compiled bootstrap contract in an unreleased build")
     lanes.add_argument("--amd64-tests", action="store_true", help="run the native amd64 fixture suites")
     lanes.add_argument("--arm64-smoke", action="store_true", help="qualify an unreleased static native arm64 binary")
     parser.add_argument("--ownership-transfer", action="store_true",
@@ -378,7 +401,7 @@ def main() -> None:
         parser.error("independent product inventory requires release preparation")
     try:
         receipt = qualify(args)
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
         parser.exit(1, f"Native operator qualification failed: {error}\n")
     print(f"Native operator CLI qualified with product input receipt sha256:{receipt}")
 

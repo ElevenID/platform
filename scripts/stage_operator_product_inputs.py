@@ -88,13 +88,26 @@ def stage_nightly_test_inputs(directory: Path, output: Path, *, source_sha: str,
     return write_verified_inputs(directory, output, inventory)
 
 
+def stage_nightly_bootstrap_inputs(directory: Path, output: Path, *, source_sha: str, tag: str,
+                                   run_id: int, run_attempt: int, gh: Path, cosign: Path,
+                                   producer_repository: str = REPOSITORY) -> dict:
+    """Verify a nightly and require its signed standalone bootstrap contract."""
+    inventory = verify_nightly_release(
+        directory, source_sha=source_sha, tag=tag, run_id=run_id, run_attempt=run_attempt,
+        gh=gh, cosign=cosign, producer_repository=producer_repository,
+    )
+    return write_verified_inputs(directory, output, inventory, require_bootstrap_contract=True)
+
+
 def write_verified_inputs(directory: Path, output: Path, inventory: dict, *,
                           inventory_name: str = INVENTORY, receipt_version: int = 1,
-                          include_bootstrap_contract: bool = True) -> dict:
+                          include_bootstrap_contract: bool = True, require_bootstrap_contract: bool = False) -> dict:
     archive = next(entry for entry in inventory["artifacts"] if entry["name"] == BUNDLE)
-    optional = (BOOTSTRAP_REQUIRED,) if include_bootstrap_contract else ()
-    inputs = read_bundle_inputs(directory / BUNDLE, archive, optional=optional)
-    paths = (*INPUT_PATHS, BOOTSTRAP_REQUIRED) if BOOTSTRAP_REQUIRED in inputs else INPUT_PATHS
+    paths = (*INPUT_PATHS, BOOTSTRAP_REQUIRED) if require_bootstrap_contract else INPUT_PATHS
+    optional = (BOOTSTRAP_REQUIRED,) if include_bootstrap_contract and not require_bootstrap_contract else ()
+    inputs = read_bundle_inputs(directory / BUNDLE, archive, paths=paths, optional=optional)
+    if BOOTSTRAP_REQUIRED in inputs and BOOTSTRAP_REQUIRED not in paths:
+        paths = (*paths, BOOTSTRAP_REQUIRED)
     with (directory / inventory_name).open("rb") as stream:
         inventory_digest = hashlib.file_digest(stream, "sha256").hexdigest()
     receipt = {

@@ -115,3 +115,34 @@ def test_bundle_digest_and_member_type_are_checked_again(tmp_path):
         operator_inputs.read_bundle_inputs(archive, {**expected, "sha256": "0" * 64})
     with pytest.raises(ValueError, match="invalid operator input member"):
         operator_inputs.read_bundle_inputs(archive, expected)
+
+@pytest.mark.parametrize("bootstrap", [False, True])
+def test_nightly_staging_requires_the_signed_bootstrap_member(tmp_path, monkeypatch, bootstrap):
+    archive = artifact(tmp_path, bootstrap=bootstrap)
+    tag = "v1.2.3-nightly.20261202.1"
+    selection = dict(source_sha="a" * 40, tag=tag, run_id=42, run_attempt=2,
+                     gh=tmp_path / "gh", cosign=tmp_path / "cosign")
+    inventory = {
+        "repository": "ElevenID/marty-ui", "source_sha": selection["source_sha"],
+        "release_tag": tag, "build_run_id": 42, "build_run_attempt": 2,
+        "artifacts": [archive],
+    }
+    (tmp_path / operator_inputs.INVENTORY).write_text(json.dumps(inventory), encoding="utf-8")
+
+    def verify_nightly(directory, **selected):
+        assert directory == tmp_path
+        assert selected == {**selection, "producer_repository": "ElevenID/marty-ui"}
+        return inventory
+
+    monkeypatch.setattr(operator_inputs, "verify_nightly_release", verify_nightly)
+    output = tmp_path / "staged"
+    if not bootstrap:
+        with pytest.raises(ValueError, match="lacks the required operator inputs"):
+            operator_inputs.stage_nightly_bootstrap_inputs(tmp_path, output, **selection)
+        assert not output.exists()
+        return
+    receipt = operator_inputs.stage_nightly_bootstrap_inputs(tmp_path, output, **selection)
+    assert receipt["schema"] == "elevenid.operator-product-inputs/v1"
+    assert receipt["release_tag"] == tag
+    assert operator_inputs.BOOTSTRAP_REQUIRED in {entry["path"] for entry in receipt["inputs"]}
+    assert (output / operator_inputs.BOOTSTRAP_REQUIRED).read_bytes() == operator_inputs.BOOTSTRAP_REQUIRED.encode()
