@@ -275,7 +275,7 @@ pub(crate) fn observe_locked(
             && bundle["marker_sha256"].as_str().is_some_and(hex)
             && bundle["image_lock_sha256"].as_str().is_some_and(hex),
     )?;
-    let parsed_inventory = release::parse_inventory(&inventory)?;
+    let parsed_inventory = installer_verify::parse_bound_product_inventory(&inventory, journal)?;
     require(
         bundle["image_lock_sha256"]
             == parsed_inventory
