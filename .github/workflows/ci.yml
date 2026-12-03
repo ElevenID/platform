@@ -128,9 +128,10 @@ jobs:
           python3 scripts/qualify_native_operator.py --directory "$scratch/assets" \
             --amd64-tests --test-feature-release-dir "$nightly" \
             --test-packager-source-dir "$scratch/product-inputs" \
+            --development-recipe-sha256 421a5a4aea1710a2970acbd2b2367248b66cc77926be5c10c27a70bef82a615e \
             --target-dir "$scratch/target" --cosign "$scratch/cosign" \
             --gh "$scratch/gh_2.103.2_linux_amd64/bin/gh" --tag v1.1.292 \
-            --source-sha ab8c96626100418f8a88a883380e807a575fbe16 --run-id 44026007182 --run-attempt 1
+            --source-sha ab8c96626100418f8a88a883380e807a575fbe16 --run-id 44026007182 --run-attempt 1 --ownership-transfer
       - name: Qualify the platform packager with the application inputs
         run: |
           set -euo pipefail

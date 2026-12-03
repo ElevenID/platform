@@ -324,8 +324,15 @@ fn expected_identifiers(inputs: &EnrolmentInputs<'_>) -> Result<Vec<Identifier>>
 }
 
 fn expires(text: Option<&str>) -> Result<u64> {
-    let parsed = chrono::DateTime::parse_from_rfc3339(text.ok_or(REFUSED)?).map_err(|_| REFUSED)?;
-    parsed.timestamp().try_into().map_err(|_| REFUSED.into())
+    let parsed = time::OffsetDateTime::parse(
+        text.ok_or(REFUSED)?,
+        &time::format_description::well_known::Rfc3339,
+    )
+    .map_err(|_| REFUSED)?;
+    parsed
+        .unix_timestamp()
+        .try_into()
+        .map_err(|_| REFUSED.into())
 }
 
 fn deadline(hints: Option<ResponseMetadata>, now: u64, fallback: u64) -> u64 {

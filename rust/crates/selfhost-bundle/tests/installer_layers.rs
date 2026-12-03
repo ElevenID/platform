@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Read, path::Path};
 
+#[cfg(feature = "product-integration")]
 #[path = "support/product_inputs.rs"]
 mod product_inputs;
 
@@ -85,6 +86,7 @@ fn render(_: &Path, args: &[String]) -> marty_selfhost_bundle::Result<String> {
     ))
 }
 
+#[cfg(feature = "product-integration")]
 #[test]
 fn installer_layers_are_explicit_assets_not_flattened_render_inputs() {
     let descriptor: Value = serde_json::from_str(
@@ -174,6 +176,7 @@ fn missing_installer_layer_refuses_publication() {
     }
 }
 
+#[cfg(feature = "product-integration")]
 #[test]
 fn declarative_setup_jobs_retain_narrow_authority_and_do_not_join_restart() {
     let document: serde_yaml::Value = serde_yaml::from_str(

@@ -11,7 +11,6 @@ use crate::{
         InstallerState, Journal, LockedInspection, LockedMaintenance, Phase, RuntimeProfile,
     },
 };
-use chrono::Datelike;
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
     KeyUsagePurpose, PublicKeyData,
@@ -132,18 +131,18 @@ struct Owner {
     sequence: u32,
 }
 
-fn date(epoch: u64) -> Result<chrono::NaiveDate> {
+fn date(epoch: u64) -> Result<time::Date> {
     let seconds = i64::try_from(epoch).map_err(|_| REFUSED)?;
-    chrono::DateTime::from_timestamp(seconds, 0)
-        .map(|v| v.date_naive())
-        .ok_or_else(|| REFUSED.into())
+    time::OffsetDateTime::from_unix_timestamp(seconds)
+        .map(|value| value.date())
+        .map_err(|_| REFUSED.into())
 }
 fn validity(params: &mut CertificateParams, before: u64, after: u64) -> Result<()> {
     let first = date(before)?;
     let last = date(after)?;
     require(before < after && before.is_multiple_of(86400) && after.is_multiple_of(86400))?;
-    params.not_before = rcgen::date_time_ymd(first.year(), first.month() as u8, first.day() as u8);
-    params.not_after = rcgen::date_time_ymd(last.year(), last.month() as u8, last.day() as u8);
+    params.not_before = rcgen::date_time_ymd(first.year(), u8::from(first.month()), first.day());
+    params.not_after = rcgen::date_time_ymd(last.year(), u8::from(last.month()), last.day());
     Ok(())
 }
 fn ca_params(id: uuid::Uuid, before: u64, after: u64) -> Result<CertificateParams> {

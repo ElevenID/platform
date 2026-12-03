@@ -293,9 +293,10 @@ struct MockCa {
 impl MockCa {
     fn order(&self, state: &CaState) -> Value {
         let original_expiry =
-            chrono::DateTime::from_timestamp((self.created_at + 8 * 3600) as i64, 0)
+            time::OffsetDateTime::from_unix_timestamp((self.created_at + 8 * 3600) as i64)
                 .unwrap()
-                .to_rfc3339();
+                .format(&time::format_description::well_known::Rfc3339)
+                .unwrap();
         let expires = if state.finalized {
             state
                 .valid_order_expires
@@ -332,10 +333,11 @@ impl MockCa {
         if let Some(at) = retry_after {
             response = response.header(
                 "Retry-After",
-                chrono::DateTime::from_timestamp(at.try_into().unwrap(), 0)
+                time::OffsetDateTime::from_unix_timestamp(at.try_into().unwrap())
                     .unwrap()
-                    .format("%a, %d %b %Y %H:%M:%S GMT")
-                    .to_string(),
+                    .format(&time::format_description::well_known::Rfc2822)
+                    .unwrap()
+                    .replace(" +0000", " GMT"),
             );
         }
         BytesResponse::from(response.body(BodyWrapper::from(value)).unwrap())
@@ -469,7 +471,7 @@ impl HttpClient for MockCa {
                     }
                     let mut authorization = json!({"status":if state.ready[index]{"valid"}else{"pending"},
                         "identifier":if index==0{json!({"type":"dns","value":DNS})}else{json!({"type":"ip","value":IP})},
-                        "expires":chrono::DateTime::from_timestamp((mock.created_at+3600)as i64,0).unwrap().to_rfc3339(),
+                        "expires":time::OffsetDateTime::from_unix_timestamp((mock.created_at+3600)as i64).unwrap().format(&time::format_description::well_known::Rfc3339).unwrap(),
                         "challenges":[Self::challenge(index,if state.ready[index]{"valid"}else{"pending"})]});
                     if state.authorization_expiry_omitted && !state.ready[index] {
                         authorization.as_object_mut().unwrap().remove("expires");
@@ -488,12 +490,13 @@ impl HttpClient for MockCa {
                                 authorization["identifier"]["value"] = json!("203.0.113.8")
                             }
                             Some(TargetChange::Expiry) => {
-                                authorization["expires"] = json!(chrono::DateTime::from_timestamp(
-                                    (mock.created_at + 7200) as i64,
-                                    0
-                                )
-                                .unwrap()
-                                .to_rfc3339())
+                                authorization["expires"] =
+                                    json!(time::OffsetDateTime::from_unix_timestamp(
+                                        (mock.created_at + 7200) as i64
+                                    )
+                                    .unwrap()
+                                    .format(&time::format_description::well_known::Rfc3339)
+                                    .unwrap())
                             }
                             Some(TargetChange::ChallengeUrl) => {
                                 authorization["challenges"][0]["url"] =
@@ -511,12 +514,13 @@ impl HttpClient for MockCa {
                             }
                             Some(TargetChange::Valid) => {
                                 authorization["status"] = json!("valid");
-                                authorization["expires"] = json!(chrono::DateTime::from_timestamp(
-                                    (mock.created_at + 7 * 3600) as i64,
-                                    0
-                                )
-                                .unwrap()
-                                .to_rfc3339());
+                                authorization["expires"] =
+                                    json!(time::OffsetDateTime::from_unix_timestamp(
+                                        (mock.created_at + 7 * 3600) as i64
+                                    )
+                                    .unwrap()
+                                    .format(&time::format_description::well_known::Rfc3339)
+                                    .unwrap());
                                 authorization["challenges"][0]["status"] = json!("valid");
                                 state.ready[index] = true;
                             }
@@ -540,12 +544,13 @@ impl HttpClient for MockCa {
                             Some(TargetChange::ExpiredOnRefresh)
                                 if state.authorization_reads[index] >= 3 =>
                             {
-                                authorization["expires"] = json!(chrono::DateTime::from_timestamp(
-                                    (mock.created_at - 1) as i64,
-                                    0
-                                )
-                                .unwrap()
-                                .to_rfc3339());
+                                authorization["expires"] =
+                                    json!(time::OffsetDateTime::from_unix_timestamp(
+                                        (mock.created_at - 1) as i64
+                                    )
+                                    .unwrap()
+                                    .format(&time::format_description::well_known::Rfc3339)
+                                    .unwrap());
                             }
                             Some(TargetChange::ExpiredOnRefresh) | None => {}
                         }
@@ -1167,9 +1172,12 @@ fn completed_order_keeps_original_deadline_when_ca_changes_expiry() {
     for changed_deadline in [1, 24 * 3600] {
         let fixture = Fixture::new();
         fixture.ca.state.lock().unwrap().valid_order_expires = Some(
-            chrono::DateTime::from_timestamp((fixture.ca.created_at + changed_deadline) as i64, 0)
-                .unwrap()
-                .to_rfc3339(),
+            time::OffsetDateTime::from_unix_timestamp(
+                (fixture.ca.created_at + changed_deadline) as i64,
+            )
+            .unwrap()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap(),
         );
         assert!(fixture.finish().candidate.is_some());
         let state = LockedInspection::open(&fixture.installation).unwrap();
