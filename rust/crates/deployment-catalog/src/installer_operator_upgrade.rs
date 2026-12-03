@@ -939,6 +939,18 @@ fn activate(
     })
 }
 
+fn checkpoint_stop_eligible(pending: &Attempt, selector: Option<&Selector>) -> bool {
+    !pending.activation
+        && pending.staged.is_some()
+        && selector == pending.intent.previous.as_ref()
+        && pending
+            .intent
+            .retained
+            .original_operator
+            .admission_sha256
+            .is_none()
+}
+
 fn select_with(
     state: &mut LockedMaintenance,
     intent: &Intent,
@@ -1112,6 +1124,7 @@ pub fn status_locked(view: &LockedInspection, installation: &Path) -> Result<Val
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     Stage,
+    CheckpointStop,
     Activate,
     Reconcile,
     Cancel,
@@ -1132,9 +1145,10 @@ fn arguments(args: &[String]) -> Result<Arguments> {
     let action = match args.first().map(String::as_str) {
         Some("stage")=>Action::Stage, Some("activate")=>Action::Activate, Some("reconcile")=>Action::Reconcile,
         Some("cancel")=>Action::Cancel, Some("status")=>Action::Status,
+        Some("checkpoint-stop")=>Action::CheckpointStop,
         Some("preflight-retained-nightly")=>Action::PreflightRetainedNightly,
         Some("preflight-target")=>Action::PreflightTarget,
-        _=>return Err("usage: operator-upgrade stage|activate|reconcile|cancel|status|preflight-retained-nightly|preflight-target --install-dir ABS [--target-assets ABS --tools-dir ABS --gh-bin ABS --docker-bin ABS] [--sequence N]".into()),
+        _=>return Err("usage: operator-upgrade stage|checkpoint-stop|activate|reconcile|cancel|status|preflight-retained-nightly|preflight-target --install-dir ABS [--target-assets ABS --tools-dir ABS --gh-bin ABS --docker-bin ABS] [--sequence N]".into()),
     };
     require((args.len() - 1).is_multiple_of(2))?;
     let mut values = BTreeMap::new();
@@ -1425,7 +1439,32 @@ pub fn run(args: &[String], build_identity: &str) -> Result<String> {
                     && transition(state.inspection(), &intent.retained, &intent.docker)?
                         == intent.transition,
             )?;
-            if args.action == Action::Reconcile && pending.staged.is_none() {
+            if args.action == Action::CheckpointStop {
+                require(checkpoint_stop_eligible(pending, history.selector.as_ref()))?;
+                verify_staged(&args.installation, intent)?;
+                require_quiescent(
+                    &args.installation,
+                    &predecessor_units(&intent.retained, &history),
+                )?;
+                let receipt = installer_generation_maintenance::checkpoint_stop_expired_joint(
+                    &mut state,
+                    &args.installation,
+                    &args.docker,
+                )?;
+                require(
+                    transition(state.inspection(), &intent.retained, &intent.docker)?
+                        == intent.transition,
+                )?;
+                state.require_unchanged()?;
+                return serde_json::to_string(&json!({
+                    "schema": "elevenid.installer-operator-checkpoint-stop/v1",
+                    "target_sequence": intent.sequence,
+                    "activation_started": false,
+                    "lifecycle_intent_preserved": true,
+                    "compose_receipt": receipt,
+                }))
+                .map_err(|_| REFUSED.into());
+            } else if args.action == Action::Reconcile && pending.staged.is_none() {
                 require(!pending.activation)?;
                 let units = crate::installer_lifecycle::successor_unit_exports(
                     state.inspection(),

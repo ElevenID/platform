@@ -397,6 +397,57 @@ fn target_preflight_requires_the_signed_assets_and_has_no_attempt_override() {
 }
 
 #[test]
+fn checkpoint_stop_requires_target_admission_inputs_and_staged_sequence() {
+    let args = [
+        "checkpoint-stop",
+        "--install-dir",
+        "/private/install",
+        "--target-assets",
+        "/private/assets",
+        "--tools-dir",
+        "/private/tools",
+        "--gh-bin",
+        "/private/gh",
+        "--sequence",
+        "1",
+    ]
+    .map(str::to_owned);
+    assert!(arguments(&args).is_ok_and(|parsed| {
+        parsed.action == Action::CheckpointStop && parsed.sequence == Some(1)
+    }));
+    assert!(arguments(&args[..9]).is_err());
+    for missing in [3, 5, 7] {
+        let mut incomplete = args.to_vec();
+        incomplete.drain(missing..missing + 2);
+        assert!(arguments(&incomplete).is_err());
+    }
+}
+
+#[test]
+fn checkpoint_stop_keeps_the_staged_nightly_on_its_predecessor() {
+    let f = Fixture::new();
+    let mut pending = Attempt {
+        intent: f.intent.clone(),
+        staged: None,
+        activation: false,
+        completed: false,
+        canceled: false,
+    };
+    pending.intent.retained.original_operator.admission_sha256 = None;
+    assert!(!checkpoint_stop_eligible(&pending, None));
+    pending.staged = Some(staged_for(&pending.intent).unwrap());
+    assert!(checkpoint_stop_eligible(&pending, None));
+    let staged = pending.staged.as_ref().unwrap();
+    let wrong_selector = selected_for(&pending.intent, staged).unwrap();
+    assert!(!checkpoint_stop_eligible(&pending, Some(&wrong_selector)));
+    pending.activation = true;
+    assert!(!checkpoint_stop_eligible(&pending, None));
+    pending.activation = false;
+    pending.intent.retained.original_operator.admission_sha256 = Some("a".repeat(64));
+    assert!(!checkpoint_stop_eligible(&pending, None));
+}
+
+#[test]
 fn retained_nightly_takeover_requires_exact_transition_and_target_admission() {
     let f = Fixture::new();
     let mut intent = f.intent.clone();

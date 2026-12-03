@@ -219,6 +219,11 @@ case "$1" in
   compose)
     while test "$#" -gt 0; do
       if test "$1" = ps; then cat "${0%/*}/status.json"; exit 0; fi
+      if test "$1" = stop; then
+        printf '%s\n' "$@" > "${0%/*}/stop-command.txt"
+        cp "${0%/*}/stop-status.json" "${0%/*}/status.json"
+        exit 0
+      fi
       shift
     done
     exit 95 ;;
@@ -501,6 +506,61 @@ fn stop_checkpoint_runtime(fixture: &mut Fixture, baseline: bool) {
         api["State"]["Status"] = json!("exited");
         api["State"]["Running"] = json!(false);
         fixture.flush();
+    }
+}
+
+#[test]
+fn retained_checkpoint_stop_issues_only_the_owned_runtime_stop_and_verifies_exit() {
+    for keeps_restarting in [false, true] {
+        let (_parent, mut fixture, mut state, _custody) = checkpoint_fixture();
+        let api = fixture.container("api");
+        api["State"]["Status"] = json!("restarting");
+        api["State"]["Running"] = json!(true);
+        fixture.flush();
+        let prior = fixture.session.inputs.prior.as_ref().unwrap();
+        let resources = prior.resources.as_ref().unwrap();
+        let mut statuses: Vec<Value> =
+            serde_json::from_slice(&fs::read(fixture.root().join("status.json")).unwrap()).unwrap();
+        for row in &mut statuses {
+            let role = row["Service"].as_str().unwrap();
+            if resources.containers[role].setup || (role == "api" && keeps_restarting) {
+                continue;
+            }
+            row["State"] = json!("exited");
+        }
+        fs::write(
+            fixture.root().join("stop-status.json"),
+            serde_json::to_vec(&statuses).unwrap(),
+        )
+        .unwrap();
+        let result = fixture
+            .session
+            .stop_retained_generation_runtime(&mut state, "checkpoint-stop");
+        let selected = fs::read_to_string(fixture.root().join("stop-command.txt")).unwrap();
+        assert_eq!(
+            selected.lines().collect::<Vec<_>>(),
+            ["stop", "--timeout", "60", "api", "edge", "store"]
+        );
+        let receipt: ComposeReceipt = serde_json::from_slice(
+            &state
+                .read_evidence("generation-compose-checkpoint-stop-result.json")
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(receipt.observation_validated);
+        if keeps_restarting {
+            assert!(result
+                .unwrap_err()
+                .contains("postcondition_not_established"));
+            assert!(!receipt.command_succeeded);
+        } else {
+            assert!(result.unwrap().command_succeeded);
+            assert!(receipt.command_succeeded);
+        }
+        assert_eq!(receipt.resources.as_ref(), Some(resources));
+        assert_eq!(receipt.status, statuses);
+        assert!(state.require_unchanged().is_ok());
     }
 }
 
