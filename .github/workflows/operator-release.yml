@@ -3,12 +3,6 @@ name: Platform operator release candidate
 on:
   workflow_dispatch:
     inputs:
-      inventory_version:
-        description: '1 for the original amd64 candidate or 2 for a dual-architecture candidate'
-        type: choice
-        required: true
-        default: '1'
-        options: ['1', '2']
       platform_tag:
         description: Exact version for the candidate operator
         required: true
@@ -48,7 +42,6 @@ on:
 permissions: {}
 
 env:
-  INVENTORY_VERSION: ${{ inputs.inventory_version }}
   PLATFORM_TAG: ${{ inputs.platform_tag }}
   PRODUCT_INVENTORY_MODE: ${{ inputs.product_inventory }}
   PRODUCT_REPOSITORY: ${{ inputs.product_repository }}
@@ -59,57 +52,8 @@ env:
   PRODUCT_INPUTS_SHA256: ${{ inputs.product_inputs_sha256 }}
 
 jobs:
-  arm64-member:
-    if: github.repository == 'ElevenID/platform' && github.repository_id == '1459541945' && github.ref == 'refs/heads/main' && github.ref_protected && inputs.inventory_version == '2'
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      attestations: write
-      id-token: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Select the runner scratch directory
-        run: printf 'ROOT=%s/operator-release\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - name: Build the native arm64 member from the authenticated inputs
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/stage_operator_release_job.sh arm64
-      - id: binary
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
-        with:
-          subject-path: ${{ env.ROOT }}/subjects/marty-deploy-linux-arm64
-      - name: Sign the native arm64 binary
-        env:
-          BUNDLE: ${{ steps.binary.outputs.bundle-path }}
-        run: |
-          set -euo pipefail
-          umask 077
-          file="$ROOT/subjects/marty-deploy-linux-arm64"
-          cp -- "$BUNDLE" "$file.provenance.jsonl"
-          "$ROOT/cosign" sign-blob --yes --bundle "$file.sigstore.json" "$file"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: platform-operator-arm64-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ env.ROOT }}/subjects/
-          if-no-files-found: error
-      - name: Retire the arm64 candidate build scratch
-        if: always() && env.ROOT != ''
-        run: |
-          set -euo pipefail
-          [[ "$ROOT" == "$RUNNER_TEMP"/operator-release && ! -L "$ROOT" ]]
-          rm -rf -- "$ROOT"
-
   signed-candidate:
-    needs: arm64-member
-    if: >-
-      ${{ !cancelled() && github.repository == 'ElevenID/platform' &&
-      github.repository_id == '1459541945' && github.ref == 'refs/heads/main' && github.ref_protected &&
-      ((inputs.inventory_version == '1' && needs['arm64-member'].result == 'skipped') ||
-       (inputs.inventory_version == '2' && needs['arm64-member'].result == 'success')) }}
+    if: github.repository == 'ElevenID/platform' && github.repository_id == '1459541945' && github.ref == 'refs/heads/main' && github.ref_protected
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -126,22 +70,7 @@ jobs:
       - name: Build from the exact authenticated application release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/stage_operator_release_job.sh amd64
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: inputs.inventory_version == '2'
-        with:
-          name: platform-operator-arm64-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ env.ROOT }}/arm64
-      - name: Bind both architectures to one inventory
-        if: inputs.inventory_version == '2'
-        run: |
-          set -euo pipefail
-          umask 077
-          [[ -d "$ROOT/arm64" && ! -L "$ROOT/arm64" ]]
-          chmod 700 "$ROOT/arm64"
-          python3 scripts/assemble_operator_candidate.py "$ROOT/arm64" "$ROOT/subjects" \
-            --source-sha "$GITHUB_SHA" --tag "$PLATFORM_TAG" --run-id "$GITHUB_RUN_ID" \
-            --run-attempt "$GITHUB_RUN_ATTEMPT" --product-inputs-sha256 "$PRODUCT_INPUTS_SHA256"
+        run: bash scripts/stage_operator_release_job.sh
       - id: binary
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
         with:
@@ -167,21 +96,17 @@ jobs:
           inventory="$ROOT/assets/${PRODUCT_INVENTORY_NAME:?}"
           chmod 600 "$ROOT/subjects/operator-product-inputs.json" "$inventory" \
             "$inventory.sigstore.json" "$inventory.provenance.jsonl"
-          native_selection=()
-          if [[ "$INVENTORY_VERSION" == 2 ]]; then
-            native_selection=(--inventory-version 2)
-          fi
           python3 scripts/verify_platform_operator.py --directory "$ROOT/subjects" \
-            --cosign "$ROOT/cosign" --gh "$ROOT/gh" --inventory-version "$INVENTORY_VERSION" \
+            --cosign "$ROOT/cosign" --gh "$ROOT/gh" \
             --tag "$PLATFORM_TAG" --source-sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
             --run-attempt "$GITHUB_RUN_ATTEMPT" --product-inputs-sha256 "$PRODUCT_INPUTS_SHA256"
           "$ROOT/target/x86_64-unknown-linux-musl/release/marty-deploy" verify-platform-operator \
-            "${native_selection[@]}" "$ROOT/subjects" "$ROOT" "$ROOT/gh" \
+            "$ROOT/subjects" "$ROOT" "$ROOT/gh" \
             "$GITHUB_SHA" "$PLATFORM_TAG" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$PRODUCT_INPUTS_SHA256" \
             "$inventory"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ${{ inputs.inventory_version == '2' && 'platform-operator-dual-candidate' || 'platform-operator-candidate' }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: platform-operator-candidate-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ env.ROOT }}/subjects/
           if-no-files-found: error
       - name: Retire the candidate build scratch
