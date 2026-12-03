@@ -40,8 +40,9 @@ release metadata. It does not clone or build the application source. The
 selected operator owns provisioning and retained installation state, including
 managed OpenBao, TLS, external OIDC and lifecycle operations. Platform builds
 that operator from its own source and authenticated application product inputs.
-Published historical application operators remain verifiable under their
-original provenance.
+New Platform operator candidates and their release qualification target Linux
+amd64. The independent bootstrap verifies historical application operators and
+dual-architecture inventories under their original provenance.
 
 The [external OIDC](docs/installer-external-oidc.md) and
 [application settings](docs/installer-application-settings.md) references point
