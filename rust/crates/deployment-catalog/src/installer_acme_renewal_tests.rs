@@ -22,7 +22,7 @@ struct Reply {
 impl Reply {
     fn window(start: u64, end: u64, retry_after: Option<&str>) -> Self {
         Self {
-            body: json!({"suggestedWindow":{"start":chrono::DateTime::from_timestamp(start as i64,0).unwrap().to_rfc3339(),"end":chrono::DateTime::from_timestamp(end as i64,0).unwrap().to_rfc3339()}}),
+            body: json!({"suggestedWindow":{"start":time::OffsetDateTime::from_unix_timestamp(start as i64).unwrap().format(&time::format_description::well_known::Rfc3339).unwrap(),"end":time::OffsetDateTime::from_unix_timestamp(end as i64).unwrap().format(&time::format_description::well_known::Rfc3339).unwrap()}}),
             retry_after: retry_after.map(str::to_owned),
             status: 200,
             transport_error: false,
