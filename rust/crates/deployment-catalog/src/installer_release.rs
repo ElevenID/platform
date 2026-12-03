@@ -934,15 +934,41 @@ fn bind_admission_inventory(a: &Admission, inv: &Inventory, inventory_bytes: &[u
     )
 }
 
-/// Validate a stable product admission against an independently verified
-/// inventory. Its historical operator digest authenticates the original
-/// product record and is not the selected platform executable.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IndependentProductAdmission {
+    schema: String,
+    repository: String,
+    source_sha: String,
+    release_tag: String,
+    status: String,
+    inventory_sha256: String,
+    platform_operator_inventory_sha256: String,
+    build_run_id: u64,
+    build_run_attempt: u64,
+    promotion_source_sha: String,
+    promotion_run_id: u64,
+    promotion_run_attempt: u64,
+    acceptance: Acceptance,
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) struct ProductAdmissionSigner {
+    pub promotion_source_sha: String,
+    pub promotion_run_id: u64,
+    pub promotion_run_attempt: u64,
+}
+
+/// Bind either stable product admission format to its authenticated inventory.
+/// Historical application installer admission retains its exact operator binding.
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn bind_product_admission(
     admission_bytes: &[u8],
     inventory: &Inventory,
     inventory_bytes: &[u8],
-) -> Result<Admission> {
+    platform_operator_inventory_bytes: &[u8],
+) -> Result<ProductAdmissionSigner> {
     require(
         matches!(
             inventory.repository.as_str(),
@@ -950,9 +976,42 @@ pub(crate) fn bind_product_admission(
         ) && release_tier(&inventory.release_tag)? == "stable",
         "platform installation requires a stable application release",
     )?;
+    if inventory.schema == OPERATOR_PRODUCT_INVENTORY_SCHEMA {
+        let admission: IndependentProductAdmission = typed(decode(admission_bytes, MAX_RECORD)?)?;
+        require(
+            admission.schema == "elevenid.operator-product-admission/v1"
+                && admission.status == "accepted"
+                && admission.repository == inventory.repository
+                && admission.source_sha == inventory.source_sha
+                && admission.release_tag == inventory.release_tag
+                && admission.build_run_id == inventory.build_run_id
+                && admission.build_run_attempt == inventory.build_run_attempt
+                && admission.inventory_sha256 == sha256(inventory_bytes)
+                && sha(&admission.promotion_source_sha, 40)
+                && positive(admission.promotion_run_id)
+                && positive(admission.promotion_run_attempt)
+                && admission.acceptance.staged.sha256 != admission.acceptance.published.sha256,
+            "independent product admission differs from the selected stable inventory",
+        )?;
+        require(
+            admission.platform_operator_inventory_sha256 == sha256(platform_operator_inventory_bytes),
+            "independent product admission differs from the selected Platform operator inventory",
+        )?;
+        validate_acceptance(&admission.acceptance)?;
+        return Ok(ProductAdmissionSigner {
+            promotion_source_sha: admission.promotion_source_sha,
+            promotion_run_id: admission.promotion_run_id,
+            promotion_run_attempt: admission.promotion_run_attempt,
+        });
+    }
+
     let admission = parse_admission_for(admission_bytes, &inventory.repository)?;
     bind_admission_inventory(&admission, inventory, inventory_bytes)?;
-    Ok(admission)
+    Ok(ProductAdmissionSigner {
+        promotion_source_sha: admission.promotion_source_sha,
+        promotion_run_id: admission.promotion_run_id,
+        promotion_run_attempt: admission.promotion_run_attempt,
+    })
 }
 pub fn bind_channel(
     channel_bytes: &[u8],
@@ -1192,6 +1251,61 @@ mod tests {
         assert!(bind_operator_product(&changed, &sha256(&changed), &inventory_bytes).is_err());
     }
 
+    #[test]
+    fn independent_product_admission_binds_inventory_and_separate_acceptance() {
+        let mut stable = inventory();
+        stable["release_tag"] = json!("v1.2.3");
+        let legacy_bytes = bytes(&stable);
+        let legacy = parse_inventory(&legacy_bytes).unwrap();
+        stable["schema"] = json!(OPERATOR_PRODUCT_INVENTORY_SCHEMA);
+        stable["artifacts"].as_array_mut().unwrap().retain(|entry| {
+            entry["name"]
+                .as_str()
+                .unwrap()
+                .starts_with("prepared-selfhost-")
+        });
+
+        let platform_inventory = b"selected signed Platform inventory";
+        for repository in [REPOSITORY, APPLICATION_REPOSITORY] {
+            stable["repository"] = json!(repository);
+            let independent_bytes = bytes(&stable);
+            let independent = validate_inventory(
+                typed(decode(&independent_bytes, MAX_RECORD).unwrap()).unwrap(),
+                repository,
+                true,
+            )
+            .unwrap();
+            let bind = |admission: &Value, operator: &[u8]| {
+                bind_product_admission(&bytes(admission), &independent, &independent_bytes, operator)
+            };
+            let mut accepted = admission(&independent_bytes);
+            accepted["repository"] = json!(repository);
+            accepted["release_tag"] = json!("v1.2.3");
+            assert!(bind(&accepted, platform_inventory).is_err());
+            accepted["schema"] = json!("elevenid.operator-product-admission/v1");
+            let fields = accepted.as_object_mut().unwrap();
+            fields.remove("operator_sha256");
+            fields.remove("platform");
+            assert!(bind(&accepted, platform_inventory).is_err());
+            accepted["platform_operator_inventory_sha256"] = json!(sha256(platform_inventory));
+            assert!(bind(&accepted, b"another signed Platform inventory").is_err());
+
+            let signer = bind(&accepted, platform_inventory).unwrap();
+            assert_eq!(signer.promotion_run_id, 99);
+            assert!(parse_admission(&bytes(&accepted)).is_err());
+            assert!(
+                bind_product_admission(&bytes(&accepted), &legacy, &legacy_bytes, platform_inventory)
+                    .is_err()
+            );
+
+            let mut changed = accepted.clone();
+            changed["acceptance"]["published"] = changed["acceptance"]["staged"].clone();
+            assert!(bind(&changed, platform_inventory).is_err());
+            accepted["inventory_sha256"] = json!("c".repeat(64));
+            assert!(bind(&accepted, platform_inventory).is_err());
+        }
+    }
+
     fn admission(inv: &[u8]) -> Value {
         json!({"schema":"elevenid.installer-admission/v1","repository":REPOSITORY,"platform":"linux/amd64","status":"accepted",
          "source_sha":"a".repeat(40),"release_tag":"v1.2.3-nightly.20261025.42","inventory_sha256":sha256(inv),
@@ -1212,9 +1326,10 @@ mod tests {
         product["repository"] = inventory["repository"].clone();
         let product_bytes = bytes(&product);
         let selected = parse_inventory_for(&product_inventory, APPLICATION_REPOSITORY).unwrap();
-        bind_product_admission(&product_bytes, &selected, &product_inventory).unwrap();
-
         let operator_inventory = br#"{"source_sha":"independent platform commit"}"#;
+        bind_product_admission(&product_bytes, &selected, &product_inventory, operator_inventory)
+            .unwrap();
+
         let admission = json!({
             "schema": "elevenid.platform-installer-admission/v1",
             "repository": PLATFORM_REPOSITORY,
@@ -1237,7 +1352,10 @@ mod tests {
 
         product["operator_sha256"] = json!("f".repeat(64));
         let changed_product = bytes(&product);
-        assert!(bind_product_admission(&changed_product, &selected, &product_inventory).is_err());
+        assert!(
+            bind_product_admission(&changed_product, &selected, &product_inventory, operator_inventory)
+                .is_err()
+        );
         assert!(bind_platform_admission(&admitted, operator_inventory, &changed_product).is_err());
 
         let mut repeated = admission;
