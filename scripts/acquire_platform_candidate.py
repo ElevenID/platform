@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import zipfile
 
+from product_package_identity import PRODUCT_REPOSITORY_ID
 from publish_platform_candidate import (
     Candidate, Github, METADATA_MAX, REPO, REPOSITORY, REPOSITORY_ID, anonymous_download,
     candidate_artifact_metadata, check_release, check_tag, digest, staged_assets,
@@ -20,6 +21,8 @@ from publish_platform_candidate import (
 from verify_installer_provenance import local_file
 from verify_product_candidate import read_json, require
 
+
+APPLICATION_API = f"repositories/{PRODUCT_REPOSITORY_ID}"
 
 TOOLS = {
     "x86_64": {
@@ -44,12 +47,14 @@ def verify_tools(gh: Path, cosign: Path) -> None:
 
 
 class AnonymousGithub:
-    def __init__(self, scratch: Path):
+    def __init__(self, scratch: Path, *, scope: str = REPO):
         self.scratch = scratch
+        require(scope in (REPO, APPLICATION_API), "invalid public release API scope")
+        self.scope = scope
 
     def request(self, path: str, *, optional: bool = False) -> dict:
-        require(not optional and (path == REPO or path.startswith(REPO + "/")),
-                "invalid public Platform API request")
+        require(not optional and (path == self.scope or path.startswith(self.scope + "/")),
+                "invalid public release API request")
         with tempfile.TemporaryDirectory(prefix="api-", dir=self.scratch) as temporary:
             record = Path(temporary) / "response.json"
             anonymous_download("https://api.github.com/" + path, record, METADATA_MAX, temporary)

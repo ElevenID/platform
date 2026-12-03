@@ -65,6 +65,34 @@ def test_stage_preserves_exact_inputs_and_original_release_identity(tmp_path, mo
         operator_inputs.stage_inputs(directory, output, **selection)
 
 
+def test_independent_product_stage_binds_its_inventory_and_receipt_version(tmp_path, monkeypatch):
+    directory = tmp_path / "signed"
+    directory.mkdir()
+    inventory = {
+        "repository": "ElevenID/application", "source_sha": "a" * 40,
+        "release_tag": "v1.2.3", "build_run_id": 42, "build_run_attempt": 2,
+        "artifacts": [artifact(directory)],
+    }
+    product_inventory = directory / operator_inputs.PRODUCT_INVENTORY
+    product_inventory.write_text(json.dumps(inventory), encoding="utf-8")
+    selection = dict(source_sha="a" * 40, tag="v1.2.3", run_id=42, run_attempt=2,
+                     gh=tmp_path / "gh", cosign=tmp_path / "cosign",
+                     producer_repository="ElevenID/application")
+
+    def verify(found_directory, **selected):
+        assert found_directory == directory
+        assert selected == selection
+        return inventory
+
+    monkeypatch.setattr(operator_inputs, "verify_product_release", verify)
+    output = tmp_path / "staged"
+    receipt = operator_inputs.stage_inputs(directory, output, **selection, product_inventory=True)
+    assert receipt["schema"] == "elevenid.operator-product-inputs/v2"
+    assert receipt["inventory_sha256"] == hashlib.sha256(product_inventory.read_bytes()).hexdigest()
+    assert receipt["producer_repository"] == "ElevenID/application"
+    assert receipt == json.loads((output / operator_inputs.RECEIPT).read_bytes())
+
+
 def test_bundle_digest_and_member_type_are_checked_again(tmp_path):
     expected = artifact(tmp_path, bad_member=operator_inputs.INPUT_PATHS[0])
     archive = tmp_path / operator_inputs.BUNDLE

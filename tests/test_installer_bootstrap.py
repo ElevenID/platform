@@ -597,16 +597,27 @@ def test_actual_bootstrap_certificate_policy_rejects_mismatch(field, value, repo
 
 @pytest.mark.skipif(os.name == "nt" or not shutil.which("jq"),
                     reason="requires Linux bootstrap tools and permissions")
-@pytest.mark.parametrize("repo,change,refusal", [
-    ("marty-ui", None, None),
-    ("application", None, None),
-    ("application", "platform-operator-inventory.json", "Platform inventory differs"),
-    ("application", "operator-product-inputs.json", "Application input receipt differs"),
-    ("application", "installer-admission.json", "Application admission differs"),
-    ("application", "installer-inventory.json", "Application inventory differs"),
-    ("application", "marty-deploy-linux-amd64", "Platform operator differs"),
+@pytest.mark.parametrize("repo,version,change,refusal", [
+    ("marty-ui", 1, None, None),
+    ("application", 1, None, None),
+    ("application", 1, "platform-operator-inventory.json", "Platform inventory differs"),
+    ("application", 1, "operator-product-inputs.json", "Application input receipt differs"),
+    ("application", 1, "installer-admission.json", "Application admission differs"),
+    ("application", 1, "installer-inventory.json", "Application inventory differs"),
+    ("application", 1, "marty-deploy-linux-amd64", "Platform operator differs"),
+    ("application", 1, "unknown-receipt-schema", "Unsupported authenticated application product receipt"),
+    ("application", 1, "wrong-admission-schema", "Application admission does not match"),
+    ("application", 1, "wrong-platform-digest", "Application admission does not match"),
+    ("application", 1, "missing-platform-digest", "Application admission does not match"),
+    ("marty-ui", 2, None, None),
+    ("application", 2, None, None),
+    ("application", 2, "marty-deploy-linux-arm64", "Platform arm64 operator differs"),
+    ("application", 2, "mixed-schema", "Invalid selected platform operator inventory"),
+    ("application", 2, "wrong-platform-digest", "Application admission does not match"),
+    ("application", 2, "missing-platform-digest", "Application admission does not match"),
 ])
-def test_platform_release_executes_only_the_bound_operator(tmp_path, repo, change, refusal):
+@pytest.mark.parametrize("independent", [False, True])
+def test_platform_release_executes_only_the_bound_operator(tmp_path, repo, version, change, refusal, independent):
     fixtures = tmp_path / "fixtures"
     fixtures.mkdir()
     stage = tmp_path / "stage"
@@ -625,20 +636,17 @@ def test_platform_release_executes_only_the_bound_operator(tmp_path, repo, chang
 
     product_source, platform_source = "a" * 40, "b" * 40
     product_signer = f"ElevenID/{repo}"
+    inventory_name = "operator-product-inventory.json" if independent else "installer-inventory.json"
+    admission_stem = "operator-product-admission" if independent else "installer-admission"
+    admission_name = admission_stem + ".json"
+    admission_schema = f"elevenid.{admission_stem}/v1"
     product_inventory, product_inventory_sha = asset(
-        f"{product_base}/{product_tag}", "installer-inventory.json", {"source_sha": product_source}
-    )
-    product_admission, product_admission_sha = asset(
-        f"{product_base}/installer-admission-{product_tag}", "installer-admission.json",
-        dict(schema="elevenid.installer-admission/v1", repository=product_signer,
-             release_tag=product_tag, source_sha=product_source, status="accepted",
-             platform="linux/amd64", inventory_sha256=product_inventory_sha,
-             build_run_id=21, build_run_attempt=2, promotion_source_sha="c" * 40,
-             promotion_run_id=22, promotion_run_attempt=1),
+        f"{product_base}/{product_tag}", inventory_name, {"source_sha": product_source}
     )
     receipt, receipt_sha = asset(
         f"{platform_base}/{platform_tag}", "operator-product-inputs.json",
-        dict(schema="elevenid.operator-product-inputs/v1", producer_repository=product_signer,
+        dict(schema="unknown" if change == "unknown-receipt-schema" else
+             f"elevenid.operator-product-inputs/v{2 if independent else 1}", producer_repository=product_signer,
              release_tag=product_tag, source_sha=product_source, inventory_sha256=product_inventory_sha,
              build_run_id=21, build_run_attempt=2),
     )
@@ -647,22 +655,51 @@ def test_platform_release_executes_only_the_bound_operator(tmp_path, repo, chang
         f'echo operator-ran >&2\necho {platform_source}:{platform_tag}\n'
     ).encode()
     operator_path, operator_sha = asset(f"{platform_base}/{platform_tag}", operator, operator_bytes)
+    record = dict(schema=f"elevenid.platform-operator-inventory/v{version}", repository="ElevenID/platform",
+                  source_sha=platform_source, release_tag=platform_tag, build_run_id=11,
+                  build_run_attempt=1, product_inputs_sha256=receipt_sha)
+    amd64 = dict(name=operator, size=len(operator_bytes), sha256=operator_sha)
+    peer = "marty-deploy-linux-arm64"
+    paths = [product_inventory, receipt, operator_path]
+    if version == 1:
+        record.update(platform="linux/amd64", operator=amd64)
+    else:
+        peer_bytes = b"#!/bin/sh\necho peer-must-not-run >&2\nexit 9\n"
+        peer_path, peer_sha = asset(f"{platform_base}/{platform_tag}", peer, peer_bytes)
+        paths.append(peer_path)
+        record["operators"] = {"linux/amd64": amd64,
+                               "linux/arm64": dict(name=peer, size=len(peer_bytes), sha256=peer_sha)}
+        if change == "mixed-schema":
+            record["operator"] = amd64
     inventory, inventory_sha = asset(
-        f"{platform_base}/{platform_tag}", "platform-operator-inventory.json",
-        dict(schema="elevenid.platform-operator-inventory/v1", repository="ElevenID/platform",
-             platform="linux/amd64", source_sha=platform_source, release_tag=platform_tag,
-             build_run_id=11, build_run_attempt=1, product_inputs_sha256=receipt_sha,
-             operator=dict(name=operator, size=len(operator_bytes), sha256=operator_sha)),
+        f"{platform_base}/{platform_tag}", "platform-operator-inventory.json", record,
+    )
+    pairing = {"platform": "linux/amd64"}
+    if independent:
+        pairing = {}
+        if change != "missing-platform-digest":
+            pairing["platform_operator_inventory_sha256"] = (
+                "f" * 64 if change == "wrong-platform-digest" else inventory_sha
+            )
+    product_admission, product_admission_sha = asset(
+        f"{product_base}/{admission_stem}-{product_tag}", admission_name,
+        dict(schema="unknown" if change == "wrong-admission-schema" else admission_schema,
+             repository=product_signer, release_tag=product_tag, source_sha=product_source,
+             status="accepted", inventory_sha256=product_inventory_sha, **pairing,
+             build_run_id=21, build_run_attempt=2, promotion_source_sha="c" * 40,
+             promotion_run_id=22, promotion_run_attempt=1),
     )
     asset(f"{platform_base}/installer-admission-{platform_tag}", "platform-installer-admission.json",
           dict(schema="elevenid.platform-installer-admission/v1", repository="ElevenID/platform",
                platform="linux/amd64", status="accepted", operator_inventory_sha256=inventory_sha,
                product_admission_sha256=product_admission_sha, promotion_source_sha="d" * 40,
                promotion_run_id=12, promotion_run_attempt=3))
-    if change:
-        changed = {path.name: path for path in (
-            product_inventory, product_admission, receipt, operator_path, inventory
-        )}[change]
+    if change in ("wrong-platform-digest", "missing-platform-digest") and not independent:
+        refusal = None
+    if change and change not in ("unknown-receipt-schema", "wrong-admission-schema", "mixed-schema",
+                                 "wrong-platform-digest", "missing-platform-digest"):
+        change = {"installer-inventory.json": inventory_name, "installer-admission.json": admission_name}.get(change, change)
+        changed = {path.name: path for path in [*paths, product_admission, inventory]}[change]
         changed.write_bytes(changed.read_bytes() + b"\n")
 
     source = SCRIPT.read_text().split("    run_field() {", 1)[1]
@@ -690,13 +727,18 @@ verify() {{ printf '%s %s %s %s %s\\n' "${{1##*/}}" "$2" "$3" "$4" "$5:$6"; }}
         return
     assert result.returncode == 0, result.stderr
     assert "operator-ran" in result.stderr
-    assert result.stdout.splitlines() == [
+    assert "peer-must-not-run" not in result.stderr
+    expected = [
         f"platform-installer-admission.json installer-promote.yml {'d' * 40} 12 3:ElevenID/platform",
         f"platform-operator-inventory.json operator-release.yml {platform_source} 11 1:ElevenID/platform",
-        f"installer-admission.json installer-promote.yml {'c' * 40} 22 1:{product_signer}",
-        f"installer-inventory.json cd.yml {product_source} 21 2:{product_signer}",
+        f"{admission_name} installer-promote.yml {'c' * 40} 22 1:{product_signer}",
+        f"{inventory_name} cd.yml {product_source} 21 2:{product_signer}",
         f"{operator} operator-release.yml {platform_source} 11 1:ElevenID/platform",
     ]
+    if version == 2:
+        expected.append(f"{peer} operator-release.yml {platform_source} 11 1:ElevenID/platform")
+        assert (stage / peer).stat().st_mode & 0o777 == 0o600
+    assert result.stdout.splitlines() == expected
     assert (stage / operator).stat().st_mode & 0o777 == 0o600
     assert (stage / "marty-deploy").stat().st_mode & 0o777 == 0o700
 

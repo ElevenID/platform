@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -64,6 +65,65 @@ FEATURE_FIXTURE_PATHS = (
 )
 
 
+DEVELOPMENT_FIXTURE_ENV = "MARTY_OPERATOR_TEST_SIGNED_DEVELOPMENT_DIR"
+DEVELOPMENT_FIXTURE_PATHS = (
+    "deploy-config/compose/selfhost-installer/compose.bootstrap.yml",
+    "deploy-config/compose/selfhost-installer/compose.installer.yml",
+    "deploy-config/compose/selfhost-installer/compose.runtime.yml",
+    "docker/openbao-selfhost-installer.hcl",
+)
+DEVELOPMENT_CASES = (
+    "installer_development_image::tests::development_artifact_rejects_wrong_role_source_platform_and_unbound_build_facts",
+    "installer_development_image::tests::development_native_identity_accepts_config_or_exact_descriptor_without_repository_aliases",
+    "installer_development_image::tests::development_native_identity_rejects_image_platform_code_and_entrypoint_drift",
+    "installer_development_image::tests::development_readback_binds_exact_artifact_bytes_and_native_identity",
+    "installer_development_image::tests::development_archive_hash_is_checked_before_import_and_layer_changes_one_role",
+    "installer_compose_development_tests::local_development_layers_preserve_authenticated_original_and_refuse_replacement",
+)
+
+
+def qualify_development(
+    cargo: list[str], build_options: list[str], env: dict[str, str], recipe: str,
+    archive: Path, bundle_digest: str, destination: Path,
+) -> None:
+    fixtures = read_bundle_inputs(
+        archive, {"size": archive.stat().st_size, "sha256": bundle_digest},
+        paths=DEVELOPMENT_FIXTURE_PATHS, description="development test fixture",
+    )
+    write_compose_fixtures(fixtures, destination)
+    result = subprocess.run(
+        [*cargo, "test", *build_options, "--features", "installer-development", "--lib", "--",
+         "--exact", "--color", "never", *DEVELOPMENT_CASES],
+        cwd=ROOT, env={**env, "MARTY_OPERATOR_DEVELOPMENT_RECIPE_SHA256": recipe,
+                       DEVELOPMENT_FIXTURE_ENV: str(destination)},
+        stdout=subprocess.PIPE, text=True, encoding="utf-8",
+    )
+    print(result.stdout, end="", flush=True)
+    result.check_returncode()
+    cases = sorted(line for line in result.stdout.splitlines() if line.startswith("test ") and line.endswith(" ... ok"))
+    if cases != sorted(f"test {name} ... ok" for name in DEVELOPMENT_CASES):
+        raise ValueError("development qualification did not execute the reviewed case set")
+
+
+
+def qualify_operator_upgrade(cargo: list[str], build_options: list[str], env: dict[str, str]) -> None:
+    suite = "installer_operator_upgrade::tests::"
+    result = subprocess.run(
+        [*cargo, "test", *build_options, "--lib", suite, "--", "--color", "never"],
+        cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+    )
+    print(result.stdout, end="", flush=True)
+    result.check_returncode()
+    # Libtest can exit successfully without finding any tests for a filter.
+    required = {
+        f"test {suite}compatibility_rejects_wrong_owner_model_runtime_contract_and_replay ... ok",
+        f"test {suite}interrupted_first_intent_remains_inert_and_resumes_only_a_matching_prefix ... ok",
+        f"test {suite}lost_selector_response_retains_predecessor_until_observation_and_never_replays ... ok",
+    }
+    if not required.issubset(result.stdout.splitlines()):
+        raise ValueError("retained operator upgrade qualification missed required tests")
+
+
 def stage_acme_fixtures(archive: Path, bundle_digest: str, destination: Path) -> None:
     fixtures = read_bundle_inputs(
         archive, {"size": archive.stat().st_size, "sha256": bundle_digest},
@@ -105,6 +165,9 @@ def stage_feature_fixtures(directory: Path, destination: Path, *, gh: Path, cosi
 
 def qualify(args: argparse.Namespace) -> str:
     release = args.release_dir is not None
+    recipe = args.development_recipe_sha256
+    if recipe is not None and (not args.amd64_tests or release or re.fullmatch(r"[0-9a-f]{64}", recipe) is None):
+        raise ValueError("development qualification requires a SHA-256 and the non-release amd64 fixture suite")
     static_target = None
     if args.arm64_smoke:
         if release:
@@ -132,6 +195,7 @@ def qualify(args: argparse.Namespace) -> str:
             args.directory, inputs, source_sha=args.source_sha, tag=args.tag,
             run_id=args.run_id, run_attempt=args.run_attempt, gh=args.gh,
             cosign=args.cosign, producer_repository=args.producer_repository,
+            product_inventory=args.product_inventory,
         )
         receipt_digest = hashlib.sha256((inputs / RECEIPT).read_bytes()).hexdigest()
         env = os.environ.copy()
@@ -139,6 +203,7 @@ def qualify(args: argparse.Namespace) -> str:
             env.pop(name, None)
         env.pop(ACME_FIXTURE_ENV, None)
         env.pop(FEATURE_FIXTURE_ENV, None)
+        env.pop(DEVELOPMENT_FIXTURE_ENV, None)
         env.update(
             MARTY_OPERATOR_PRODUCT_INPUTS_DIR=str(inputs),
             MARTY_OPERATOR_PRODUCT_INPUTS_SHA256=receipt_digest,
@@ -198,6 +263,11 @@ def qualify(args: argparse.Namespace) -> str:
                 cwd=ROOT, env=env, check=True,
             )
         if args.amd64_tests:
+            if recipe is not None:
+                qualify_development(
+                    cargo, build_options, env, recipe, args.directory / BUNDLE,
+                    product_receipt["bundle_sha256"], Path(scratch) / "signed-development-fixtures",
+                )
             compose_fixtures = Path(scratch) / "signed-acme-fixtures"
             stage_acme_fixtures(args.directory / BUNDLE, product_receipt["bundle_sha256"], compose_fixtures)
             env[ACME_FIXTURE_ENV] = str(compose_fixtures)
@@ -213,7 +283,7 @@ def qualify(args: argparse.Namespace) -> str:
             subprocess.run(
                 [*cargo, "test", *build_options, "--lib", "--",
                  "installer_application_env::tests",
-                 "installer_settings::tests::selected_public_values_reach_canonical_environment_and_survive_generation_selection"],
+                 "installer_ingress_config::tests", "installer_settings::tests"],
                 cwd=ROOT, check=True, env={
                     **env,
                     "MARTY_OPERATOR_PRODUCT_INPUTS_DIR": str(nightly_inputs),
@@ -237,6 +307,7 @@ def qualify(args: argparse.Namespace) -> str:
             subprocess.run([*cargo, "test", *build_options, "--test", "frozen_cli"], cwd=ROOT, env=env, check=True)
             subprocess.run([*cargo, "test", *build_options, "--lib", "installer_verify::"],
                            cwd=ROOT, env=env, check=True)
+            qualify_operator_upgrade(cargo, build_options, env)
             subprocess.run([*cargo, "test", *build_options, "--lib", "installer_release::tests"],
                            cwd=ROOT, env=env, check=True)
             subprocess.run([*cargo, "test", *build_options, "--lib", "installer_state::tests"],
@@ -280,10 +351,14 @@ def main() -> None:
     for flag in ("run-id", "run-attempt"):
         parser.add_argument(f"--{flag}", type=int, required=True)
     parser.add_argument("--producer-repository", choices=PRODUCER_REPOSITORIES, default=REPOSITORY)
+    parser.add_argument("--product-inventory", action="store_true",
+                        help="use the independent stable product inventory for this release build")
     parser.add_argument("--test-feature-release-dir", type=Path,
                         help="use the pinned signed nightly for amd64 feature-profile fixtures")
     parser.add_argument("--test-packager-source-dir", type=Path,
                         help="use the pinned source subset for the amd64 Compose packager tests")
+    parser.add_argument("--development-recipe-sha256",
+                        help="reviewed Signing Keys recipe digest for unsigned amd64 fixture tests")
     args = parser.parse_args()
     if args.amd64_tests != (args.test_feature_release_dir is not None):
         parser.error("the amd64 fixture suite requires its pinned signed nightly")
@@ -299,6 +374,8 @@ def main() -> None:
         parser.error("release preparation requires the output directory, platform source, tag, run, and attempt")
     if args.arm64_release_member and args.release_dir is None:
         parser.error("an arm64 release member requires release preparation")
+    if args.product_inventory and not args.release_dir:
+        parser.error("independent product inventory requires release preparation")
     try:
         receipt = qualify(args)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
