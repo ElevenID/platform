@@ -1147,6 +1147,15 @@ pub(crate) fn require_running_intent(
     require(loaded.intent.desired_state == DesiredState::Running)
 }
 
+pub(crate) fn require_paused_intent(
+    state: &LockedMaintenance,
+    installation: &Path,
+    docker: &Path,
+) -> Result<()> {
+    let loaded = configured(state.inspection(), installation, docker)?.ok_or(REFUSED)?;
+    require(loaded.intent.desired_state == DesiredState::Paused)
+}
+
 /// Revalidate a permit against current durable intent without contacting Docker.
 /// The retained configuration supplies only the executable path; `configured`
 /// still rechecks the release, operator, units and full append-only intent chain.
