@@ -2,9 +2,9 @@ use super::{Result, PLATFORM_REPOSITORY};
 use serde_json::{Map, Value};
 
 const AMD64: &str = "marty-deploy-linux-amd64";
-const ARM64: &str = "marty-deploy-linux-arm64";
+pub(super) const ARM64: &str = "marty-deploy-linux-arm64";
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Version {
     V1,
     V2,
@@ -15,6 +15,16 @@ impl Version {
         match self {
             Self::V1 => "elevenid.platform-operator-inventory/v1",
             Self::V2 => "elevenid.platform-operator-inventory/v2",
+        }
+    }
+
+    pub(super) fn from_inventory(bytes: &[u8]) -> Result<Self> {
+        let inventory = crate::installer_json::decode(bytes)
+            .map_err(|_| "invalid platform operator inventory")?;
+        match inventory.get("schema").and_then(Value::as_str) {
+            Some(schema) if schema == Self::V1.schema() => Ok(Self::V1),
+            Some(schema) if schema == Self::V2.schema() => Ok(Self::V2),
+            _ => Err("unsupported platform operator inventory version".into()),
         }
     }
 }
