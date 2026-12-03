@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -64,6 +65,46 @@ FEATURE_FIXTURE_PATHS = (
 )
 
 
+DEVELOPMENT_FIXTURE_ENV = "MARTY_OPERATOR_TEST_SIGNED_DEVELOPMENT_DIR"
+DEVELOPMENT_FIXTURE_PATHS = (
+    "deploy-config/compose/selfhost-installer/compose.bootstrap.yml",
+    "deploy-config/compose/selfhost-installer/compose.installer.yml",
+    "deploy-config/compose/selfhost-installer/compose.runtime.yml",
+    "docker/openbao-selfhost-installer.hcl",
+)
+DEVELOPMENT_CASES = (
+    "installer_development_image::tests::development_artifact_rejects_wrong_role_source_platform_and_unbound_build_facts",
+    "installer_development_image::tests::development_native_identity_accepts_config_or_exact_descriptor_without_repository_aliases",
+    "installer_development_image::tests::development_native_identity_rejects_image_platform_code_and_entrypoint_drift",
+    "installer_development_image::tests::development_readback_binds_exact_artifact_bytes_and_native_identity",
+    "installer_development_image::tests::development_archive_hash_is_checked_before_import_and_layer_changes_one_role",
+    "installer_compose_development_tests::local_development_layers_preserve_authenticated_original_and_refuse_replacement",
+)
+
+
+def qualify_development(
+    cargo: list[str], build_options: list[str], env: dict[str, str], recipe: str,
+    archive: Path, bundle_digest: str, destination: Path,
+) -> None:
+    fixtures = read_bundle_inputs(
+        archive, {"size": archive.stat().st_size, "sha256": bundle_digest},
+        paths=DEVELOPMENT_FIXTURE_PATHS, description="development test fixture",
+    )
+    write_compose_fixtures(fixtures, destination)
+    result = subprocess.run(
+        [*cargo, "test", *build_options, "--features", "installer-development", "--lib", "--",
+         "--exact", "--color", "never", *DEVELOPMENT_CASES],
+        cwd=ROOT, env={**env, "MARTY_OPERATOR_DEVELOPMENT_RECIPE_SHA256": recipe,
+                       DEVELOPMENT_FIXTURE_ENV: str(destination)},
+        stdout=subprocess.PIPE, text=True, encoding="utf-8",
+    )
+    print(result.stdout, end="", flush=True)
+    result.check_returncode()
+    cases = sorted(line for line in result.stdout.splitlines() if line.startswith("test ") and line.endswith(" ... ok"))
+    if cases != sorted(f"test {name} ... ok" for name in DEVELOPMENT_CASES):
+        raise ValueError("development qualification did not execute the reviewed case set")
+
+
 def stage_acme_fixtures(archive: Path, bundle_digest: str, destination: Path) -> None:
     fixtures = read_bundle_inputs(
         archive, {"size": archive.stat().st_size, "sha256": bundle_digest},
@@ -105,6 +146,9 @@ def stage_feature_fixtures(directory: Path, destination: Path, *, gh: Path, cosi
 
 def qualify(args: argparse.Namespace) -> str:
     release = args.release_dir is not None
+    recipe = args.development_recipe_sha256
+    if recipe is not None and (not args.amd64_tests or release or re.fullmatch(r"[0-9a-f]{64}", recipe) is None):
+        raise ValueError("development qualification requires a SHA-256 and the non-release amd64 fixture suite")
     static_target = None
     if args.arm64_smoke:
         if release:
@@ -140,6 +184,7 @@ def qualify(args: argparse.Namespace) -> str:
             env.pop(name, None)
         env.pop(ACME_FIXTURE_ENV, None)
         env.pop(FEATURE_FIXTURE_ENV, None)
+        env.pop(DEVELOPMENT_FIXTURE_ENV, None)
         env.update(
             MARTY_OPERATOR_PRODUCT_INPUTS_DIR=str(inputs),
             MARTY_OPERATOR_PRODUCT_INPUTS_SHA256=receipt_digest,
@@ -199,6 +244,11 @@ def qualify(args: argparse.Namespace) -> str:
                 cwd=ROOT, env=env, check=True,
             )
         if args.amd64_tests:
+            if recipe is not None:
+                qualify_development(
+                    cargo, build_options, env, recipe, args.directory / BUNDLE,
+                    product_receipt["bundle_sha256"], Path(scratch) / "signed-development-fixtures",
+                )
             compose_fixtures = Path(scratch) / "signed-acme-fixtures"
             stage_acme_fixtures(args.directory / BUNDLE, product_receipt["bundle_sha256"], compose_fixtures)
             env[ACME_FIXTURE_ENV] = str(compose_fixtures)
@@ -283,6 +333,8 @@ def main() -> None:
                         help="use the pinned signed nightly for amd64 feature-profile fixtures")
     parser.add_argument("--test-packager-source-dir", type=Path,
                         help="use the pinned source subset for the amd64 Compose packager tests")
+    parser.add_argument("--development-recipe-sha256",
+                        help="reviewed Signing Keys recipe digest for unsigned amd64 fixture tests")
     args = parser.parse_args()
     if args.amd64_tests != (args.test_feature_release_dir is not None):
         parser.error("the amd64 fixture suite requires its pinned signed nightly")
