@@ -44,12 +44,61 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Identify editorial documentation changes
+        id: scope
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+
+          # Require a complete comparison. Missing or unexpected Git state
+          # leaves every native contract enabled.
+          [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ && "$BASE_SHA" =~ ^[a-f0-9]{40}$ ]] || exit 0
+          [[ "$(git rev-parse HEAD)" == "$SOURCE_SHA" ]] || exit 0
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              [[ "$PR_HEAD_SHA" =~ ^[a-f0-9]{40}$ ]] || exit 0
+              commit=$(git cat-file commit "$SOURCE_SHA") || exit 0
+              parents=$(sed -n '/^$/q; /^parent /p' <<<"$commit")
+              [[ "$parents" == "parent $BASE_SHA"$'\n'"parent $PR_HEAD_SHA" ]] || exit 0
+              ;;
+            push)
+              [[ "$GITHUB_REF" == refs/heads/main ]] || exit 0
+              ;;
+            *) exit 0 ;;
+          esac
+
+          if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA" || exit 0
+          fi
+          changes=$(git diff --no-ext-diff --no-renames --name-status "$BASE_SHA" "$SOURCE_SHA" --) || exit 0
+          [[ -n "$changes" ]] || exit 0
+          while IFS=$'\t' read -r status path; do
+            [[ "$status" == M ]] || exit 0
+            case "$path" in
+              README.md|docs/ownership.md) ;;
+              *) exit 0 ;;
+            esac
+            for revision in "$BASE_SHA" "$SOURCE_SHA"; do
+              entry=$(git ls-tree "$revision" -- "$path") || exit 0
+              [[ "$entry" == '100644 blob '* ]] || exit 0
+            done
+          done <<<"$changes"
+
+          printf 'Native contracts are unaffected by the editorial documentation edit.\n'
+          printf 'native-unaffected=true\n' >> "$GITHUB_OUTPUT"
       - name: Select the operator Rust toolchain
+        if: steps.scope.outputs.native-unaffected != 'true'
         run: rustup toolchain install 1.95.0 --profile minimal
       - name: Test the independent Rust workspace
+        if: steps.scope.outputs.native-unaffected != 'true'
         run: cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml --workspace
 
       - name: Resolve the retained application repository for historical fixture downloads
+        if: steps.scope.outputs.native-unaffected != 'true'
         id: product-source
         env:
           GH_TOKEN: ${{ github.token }}
@@ -59,12 +108,14 @@ jobs:
             python3 scripts/product_package_identity.py --producer-repository ElevenID/marty-ui)"
           printf 'repository=%s\n' "$repository" >> "$GITHUB_OUTPUT"
       - name: Prepare the static Linux operator toolchain
+        if: steps.scope.outputs.native-unaffected != 'true'
         run: |
           set -euo pipefail
           rustup target add --toolchain 1.95.0 x86_64-unknown-linux-musl
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends musl-tools cmake binutils
       - name: Qualify the static operator from authenticated product inputs
+        if: steps.scope.outputs.native-unaffected != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PRODUCT_DOWNLOAD_REPOSITORY: ${{ steps.product-source.outputs.repository }}
@@ -100,6 +151,7 @@ jobs:
           trap - EXIT
 
       - name: Stage the pinned application product fixtures
+        if: steps.scope.outputs.native-unaffected != 'true'
         env:
           PRODUCT_DOWNLOAD_REPOSITORY: ${{ steps.product-source.outputs.repository }}
         run: |
@@ -108,6 +160,7 @@ jobs:
           python3 scripts/ci/stage-application-fixtures.py --repository "$PRODUCT_DOWNLOAD_REPOSITORY" \
             --output "$scratch/product-inputs"
       - name: Compile native operator tests and run the CLI and verifier suites
+        if: steps.scope.outputs.native-unaffected != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PRODUCT_DOWNLOAD_REPOSITORY: ${{ steps.product-source.outputs.repository }}
@@ -133,6 +186,7 @@ jobs:
             --gh "$scratch/gh_2.103.2_linux_amd64/bin/gh" --tag v1.1.292 \
             --source-sha ab8c96626100418f8a88a883380e807a575fbe16 --run-id 44026007182 --run-attempt 1 --ownership-transfer
       - name: Qualify the platform packager with the application inputs
+        if: steps.scope.outputs.native-unaffected != 'true'
         run: |
           set -euo pipefail
           scratch=${MARTY_OPERATOR_QUALIFICATION_SCRATCH:?}
