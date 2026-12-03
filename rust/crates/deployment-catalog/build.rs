@@ -85,7 +85,13 @@ fn stage_product_inputs() {
             );
             let receipt: Receipt =
                 serde_json::from_slice(&receipt).expect("invalid operator input receipt");
-            assert_eq!(receipt.schema, "elevenid.operator-product-inputs/v1");
+            assert!(
+                matches!(
+                    receipt.schema.as_str(),
+                    "elevenid.operator-product-inputs/v1" | "elevenid.operator-product-inputs/v2"
+                ),
+                "unsupported operator product input receipt schema"
+            );
             let names = receipt
                 .inputs
                 .iter()
