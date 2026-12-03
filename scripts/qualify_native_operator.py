@@ -105,6 +105,25 @@ def qualify_development(
         raise ValueError("development qualification did not execute the reviewed case set")
 
 
+
+def qualify_operator_upgrade(cargo: list[str], build_options: list[str], env: dict[str, str]) -> None:
+    suite = "installer_operator_upgrade::tests::"
+    result = subprocess.run(
+        [*cargo, "test", *build_options, "--lib", suite, "--", "--color", "never"],
+        cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+    )
+    print(result.stdout, end="", flush=True)
+    result.check_returncode()
+    # Libtest can exit successfully without finding any tests for a filter.
+    required = {
+        f"test {suite}compatibility_rejects_wrong_owner_model_runtime_contract_and_replay ... ok",
+        f"test {suite}interrupted_first_intent_remains_inert_and_resumes_only_a_matching_prefix ... ok",
+        f"test {suite}lost_selector_response_retains_predecessor_until_observation_and_never_replays ... ok",
+    }
+    if not required.issubset(result.stdout.splitlines()):
+        raise ValueError("retained operator upgrade qualification missed required tests")
+
+
 def stage_acme_fixtures(archive: Path, bundle_digest: str, destination: Path) -> None:
     fixtures = read_bundle_inputs(
         archive, {"size": archive.stat().st_size, "sha256": bundle_digest},
@@ -286,6 +305,7 @@ def qualify(args: argparse.Namespace) -> str:
             subprocess.run([*cargo, "test", *build_options, "--test", "frozen_cli"], cwd=ROOT, env=env, check=True)
             subprocess.run([*cargo, "test", *build_options, "--lib", "installer_verify::"],
                            cwd=ROOT, env=env, check=True)
+            qualify_operator_upgrade(cargo, build_options, env)
             subprocess.run([*cargo, "test", *build_options, "--lib", "installer_release::tests"],
                            cwd=ROOT, env=env, check=True)
             subprocess.run([*cargo, "test", *build_options, "--lib", "installer_state::tests"],
