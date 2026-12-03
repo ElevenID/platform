@@ -99,27 +99,48 @@ jobs:
           printf 'MARTY_OPERATOR_QUALIFICATION_SCRATCH=%s\n' "$scratch" >> "$GITHUB_ENV"
           trap - EXIT
 
-      - name: Check out the pinned application bundle inputs
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ steps.product-source.outputs.repository }}
-          ref: c31f35aa3cef6c3665d3bc22576520fa8aeca6d3
-          path: product-inputs
-          persist-credentials: false
+      - name: Stage the pinned application product fixtures
+        env:
+          PRODUCT_DOWNLOAD_REPOSITORY: ${{ steps.product-source.outputs.repository }}
+        run: |
+          set -euo pipefail
+          scratch=${MARTY_OPERATOR_QUALIFICATION_SCRATCH:?}
+          python3 scripts/ci/stage-application-fixtures.py --repository "$PRODUCT_DOWNLOAD_REPOSITORY" \
+            --output "$scratch/product-inputs"
       - name: Compile native operator tests and run the CLI and verifier suites
         env:
           GH_TOKEN: ${{ github.token }}
-          PRODUCT_INPUT_SHA: c31f35aa3cef6c3665d3bc22576520fa8aeca6d3
+          PRODUCT_DOWNLOAD_REPOSITORY: ${{ steps.product-source.outputs.repository }}
           CARGO_INCREMENTAL: '0'
         run: |
           set -euo pipefail
-          test "$(git -C product-inputs rev-parse HEAD)" = "$PRODUCT_INPUT_SHA"
           scratch=${MARTY_OPERATOR_QUALIFICATION_SCRATCH:?}
+          umask 077
+          nightly="$scratch/nightly"
+          mkdir "$nightly"
+          nightly_tag=v1.1.293-nightly.20261202.46820053353
+          test "$(gh release view "$nightly_tag" --repo "$PRODUCT_DOWNLOAD_REPOSITORY" \
+            --json isImmutable,isPrerelease --jq '.isImmutable and .isPrerelease')" = true
+          gh release download "$nightly_tag" --repo "$PRODUCT_DOWNLOAD_REPOSITORY" --dir "$nightly" \
+            --pattern 'installer-inventory.json*' --pattern 'prepared-selfhost-bundle.zip*' \
+            --pattern 'install.sh*' --pattern 'marty-deploy-linux-amd64*' --pattern 'prepared-selfhost-images.json*'
+          chmod 600 "$nightly"/*
           python3 scripts/qualify_native_operator.py --directory "$scratch/assets" \
+            --amd64-tests --test-feature-release-dir "$nightly" \
+            --test-packager-source-dir "$scratch/product-inputs" \
+            --development-recipe-sha256 421a5a4aea1710a2970acbd2b2367248b66cc77926be5c10c27a70bef82a615e \
             --target-dir "$scratch/target" --cosign "$scratch/cosign" \
             --gh "$scratch/gh_2.103.2_linux_amd64/bin/gh" --tag v1.1.292 \
-            --source-sha ab8c96626100418f8a88a883380e807a575fbe16 --run-id 44026007182 --run-attempt 1 \
-            --test-product-repo "$GITHUB_WORKSPACE/product-inputs"
+            --source-sha ab8c96626100418f8a88a883380e807a575fbe16 --run-id 44026007182 --run-attempt 1 --ownership-transfer
+      - name: Qualify the platform packager with the application inputs
+        run: |
+          set -euo pipefail
+          scratch=${MARTY_OPERATOR_QUALIFICATION_SCRATCH:?}
+          bash scripts/ci/install-compose-renderer.sh
+          export MARTY_SELFHOST_BUNDLE_TEST_REPO="$scratch/product-inputs"
+          export MARTY_SELFHOST_BUNDLE_TEST_COMPOSE="$RUNNER_TEMP/compose-render-v5.4.0"
+          cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml \
+            -p marty-selfhost-bundle --features product-integration
       - name: Retire native operator qualification scratch
         if: always() && env.MARTY_OPERATOR_QUALIFICATION_SCRATCH != ''
         run: |
@@ -127,16 +148,6 @@ jobs:
           scratch=${MARTY_OPERATOR_QUALIFICATION_SCRATCH:?}
           [[ "$scratch" == "$RUNNER_TEMP"/native-operator.* && -d "$scratch" && ! -L "$scratch" ]]
           rm -rf -- "$scratch"
-      - name: Qualify the platform packager with the application inputs
-        env:
-          PRODUCT_INPUT_SHA: c31f35aa3cef6c3665d3bc22576520fa8aeca6d3
-        run: |
-          test "$(git -C product-inputs rev-parse HEAD)" = "$PRODUCT_INPUT_SHA"
-          bash scripts/ci/install-compose-renderer.sh
-          export MARTY_SELFHOST_BUNDLE_TEST_REPO="$GITHUB_WORKSPACE/product-inputs"
-          export MARTY_SELFHOST_BUNDLE_TEST_COMPOSE="$RUNNER_TEMP/compose-render-v5.4.0"
-          cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml \
-            -p marty-selfhost-bundle --features product-integration
 
   arm64-operator:
     name: Native arm64 operator smoke

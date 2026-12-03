@@ -22,10 +22,7 @@ fn external_application_routing_never_counts_wrong_redirects_or_session_cookies(
 }
 
 fn built_page() -> String {
-    include_str!(concat!(
-        env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
-        "/ui/index.html"
-    ))
+    crate::product_test_fixture::text("ui/index.html")
     .replace("/src/index.jsx", "/assets/index-a1B_2.js")
     .replace(
         "</head>",
@@ -50,11 +47,7 @@ fn emitted_configuration(
     std::fs::create_dir(&target).unwrap();
     std::fs::write(source.join("index.html"), built_page()).unwrap();
     std::fs::write(source.join("console/index.html"), built_page()).unwrap();
-    let mut script = include_str!(concat!(
-        env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
-        "/scripts/ui-selfhost-start.sh"
-    ))
-    .to_owned();
+    let mut script = crate::product_test_fixture::text("scripts/ui-selfhost-start.sh");
     // Exercise the actual emitter; only its unrelated secret loader and static
     // directories change, following the existing Python startup-hook fixture.
     for (from, to) in [

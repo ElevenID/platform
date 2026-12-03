@@ -21,7 +21,8 @@ from verify_installer_provenance import (
     local_file,
 )
 from verify_platform_operator import (
-    INVENTORY, OPERATOR, MAX_INVENTORY, MAX_OPERATOR, MAX_SIDECAR, require_static_operator, verify_operator,
+    INVENTORY, OPERATOR, OPERATORS, MAX_INVENTORY, MAX_OPERATOR, MAX_SIDECAR,
+    require_static_operator, verify_operator,
 )
 from verify_product_candidate import require
 
@@ -36,6 +37,11 @@ ASSETS = {
     INVENTORY: MAX_INVENTORY,
     RECEIPT: 65536,
     **{name + suffix: MAX_SIDECAR for name in (OPERATOR, INVENTORY) for suffix in PROOFS},
+}
+ARM64_OPERATOR = OPERATORS["arm64"]
+DUAL_ASSETS = ASSETS | {
+    ARM64_OPERATOR: MAX_OPERATOR,
+    **{ARM64_OPERATOR + suffix: MAX_SIDECAR for suffix in PROOFS},
 }
 METADATA_MAX = 4 * 1024 * 1024
 
@@ -91,6 +97,7 @@ class Candidate:
     attempt: int
     inputs_sha: str
     inventory_sha: str
+    inventory_version: int = 1
 
     def validate(self):
         require(len(self.tag) <= 160 and re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", self.tag),
@@ -99,15 +106,27 @@ class Candidate:
         require(all(re.fullmatch(r"[0-9a-f]{64}", value) for value in (self.inputs_sha, self.inventory_sha)),
                 "exact product input and operator inventory digests required")
         require(0 < self.run < 2**53 and 0 < self.attempt < 2**53, "exact platform invocation required")
+        require(type(self.inventory_version) is int and self.inventory_version in (1, 2),
+                "unsupported platform operator inventory version")
+
+    @property
+    def asset_limits(self):
+        return ASSETS if self.inventory_version == 1 else DUAL_ASSETS
+
+    @property
+    def artifact_name(self):
+        prefix = "platform-operator-candidate" if self.inventory_version == 1 else "platform-operator-dual-candidate"
+        return f"{prefix}-{self.run}-{self.attempt}"
 
     @property
     def marker(self):
-        return (f"Platform operator candidate for installed-journey qualification.\n\n"
+        body = (f"Platform operator candidate for installed-journey qualification.\n\n"
                 f"Build: {self.run}/{self.attempt}\nSource: {self.source}\n"
                 f"Operator inventory SHA-256: {self.inventory_sha}\nProduct inputs SHA-256: {self.inputs_sha}")
+        return body if self.inventory_version == 1 else body + "\nOperator inventory version: 2"
 
 
-def candidate_artifact(client, candidate: Candidate) -> int:
+def candidate_artifact_metadata(client, candidate: Candidate) -> dict:
     candidate.validate()
     run_path = f"{REPO}/actions/runs/{candidate.run}"
     run = client.request(f"{run_path}/attempts/{candidate.attempt}")
@@ -118,7 +137,7 @@ def candidate_artifact(client, candidate: Candidate) -> int:
             and run.get("repository", {}).get("id") == REPOSITORY_ID
             and run.get("head_repository", {}).get("id") == REPOSITORY_ID,
             "candidate workflow attempt does not match the selected successful platform build")
-    name = f"platform-operator-candidate-{candidate.run}-{candidate.attempt}"
+    name = candidate.artifact_name
     listing = client.request(f"{run_path}/artifacts?{urlencode({'name': name, 'per_page': 100})}")
     require(listing.get("total_count") == 1 and len(listing["artifacts"]) == 1, "exact candidate artifact required")
     artifact, = listing["artifacts"]
@@ -128,7 +147,11 @@ def candidate_artifact(client, candidate: Candidate) -> int:
             and origin.get("id") == candidate.run and origin.get("head_sha") == candidate.source
             and origin.get("repository_id") == REPOSITORY_ID and origin.get("head_repository_id") == REPOSITORY_ID
             and origin.get("head_branch") == "main", "candidate artifact invocation differs")
-    return artifact["id"]
+    return artifact
+
+
+def candidate_artifact(client, candidate: Candidate) -> int:
+    return candidate_artifact_metadata(client, candidate)["id"]
 
 
 def digest(path: Path) -> str:
@@ -137,16 +160,18 @@ def digest(path: Path) -> str:
 
 
 def staged_assets(directory, candidate, gh, cosign):
-    require({entry.name for entry in directory.iterdir()} == ASSETS.keys(),
+    candidate.validate()
+    limits = candidate.asset_limits
+    require({entry.name for entry in directory.iterdir()} == limits.keys(),
             "candidate artifact must contain exactly the operator, inventory, receipt, and proofs")
-    for name, limit in ASSETS.items():
+    for name, limit in limits.items():
         local_file(directory / name, private=True, maximum=limit)
     require(digest(directory / INVENTORY) == candidate.inventory_sha
             and digest(directory / RECEIPT) == candidate.inputs_sha, "candidate artifact differs from selected digests")
     verify_operator(directory, source_sha=candidate.source, tag=candidate.tag, run_id=candidate.run,
                     run_attempt=candidate.attempt, product_inputs_sha256=candidate.inputs_sha,
-                    gh=gh, cosign=cosign)
-    return {name: ((directory / name).stat().st_size, f"sha256:{digest(directory / name)}") for name in ASSETS}
+                    gh=gh, cosign=cosign, inventory_version=candidate.inventory_version)
+    return {name: ((directory / name).stat().st_size, f"sha256:{digest(directory / name)}") for name in limits}
 
 
 def check_tag(client, candidate, *, create=False):
@@ -204,6 +229,8 @@ def check_release(release, candidate, expected, *, draft):
 
 
 def publish(client, directory, candidate, expected):
+    candidate.validate()
+    require(expected.keys() == candidate.asset_limits.keys(), "publication asset roster differs from selected inventory")
     release = find_release(client, candidate.tag)
     if release is not None and release.get("draft") is False:
         check_tag(client, candidate)
@@ -213,6 +240,8 @@ def publish(client, directory, candidate, expected):
     # Existing immutable releases above retain their original verification.
     # Reject superseded dynamic artifacts before creating or modifying a draft.
     require_static_operator(directory / OPERATOR)
+    if candidate.inventory_version == 2:
+        require_static_operator(directory / ARM64_OPERATOR, architecture="arm64")
 
     def require_immutable():
         require(client.request(f"{REPO}/immutable-releases", policy=True).get("enabled") is True,
@@ -246,17 +275,21 @@ def publish(client, directory, candidate, expected):
     return release_id
 
 
+def anonymous_download(url, output, maximum, home, run=subprocess.run):
+    run(["curl", "--disable", "--fail", "--silent", "--show-error", "--location",
+         "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "5",
+         "--connect-timeout", "20", "--max-time", "180", "--max-filesize", str(maximum),
+         "--output", str(output), url],
+        env={"PATH": "/usr/bin:/bin", "HOME": str(home)}, check=True)
+
+
 def verify_public_assets(candidate, expected, directory, run=subprocess.run):
     """Read the exact immutable asset URLs using anonymous HTTPS."""
     with tempfile.TemporaryDirectory(prefix="anonymous-", dir=directory) as scratch:
         for name, (size, sha) in expected.items():
             output = Path(scratch) / name
             url = f"https://github.com/{REPOSITORY}/releases/download/{candidate.tag}/{name}"
-            run(["curl", "--disable", "--fail", "--silent", "--show-error", "--location",
-                 "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "5",
-                 "--connect-timeout", "20", "--max-time", "180", "--max-filesize", str(size),
-                 "--output", str(output), url],
-                env={"PATH": "/usr/bin:/bin", "HOME": scratch}, check=True)
+            anonymous_download(url, output, size, scratch, run=run)
             require(output.stat().st_size == size and f"sha256:{digest(output)}" == sha,
                     "anonymous candidate asset differs from the signed archive")
 
@@ -268,11 +301,13 @@ def main():
         parser.add_argument(f"--{name}", required=True)
     for name in ("run", "attempt"):
         parser.add_argument(f"--{name}", type=int, required=True)
+    parser.add_argument("--inventory-version", type=int, choices=(1, 2), default=1)
     parser.add_argument("--artifact-id", type=int)
     for name in ("directory", "gh", "cosign"):
         parser.add_argument(f"--{name}", type=Path)
     args = parser.parse_args()
-    candidate = Candidate(args.tag, args.source, args.run, args.attempt, args.inputs_sha, args.inventory_sha)
+    candidate = Candidate(args.tag, args.source, args.run, args.attempt, args.inputs_sha, args.inventory_sha,
+                          inventory_version=args.inventory_version)
     try:
         client = Github(os.environ.get("GH_TOKEN", ""), os.environ.get("PLATFORM_RELEASE_POLICY_TOKEN", ""))
         artifact_id = candidate_artifact(client, candidate)

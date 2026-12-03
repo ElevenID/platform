@@ -3,6 +3,9 @@
 use marty_deployment_catalog::installer_state::{Identity, InstallerState, Phase, RuntimeBinding};
 use serde_json::Value;
 
+#[path = "support/product_root.rs"]
+mod product_root;
+
 #[test]
 fn external_oidc_operator_commands_are_discoverable_and_never_accept_inline_secrets_or_provider_changes(
 ) {
@@ -691,7 +694,7 @@ fn status_reports_uncertain_journal_without_checkout_or_secret_values() {
 
 #[test]
 fn deployment_validation_preserves_catalog_validate_and_refuses_mutating_options() {
-    let repo = std::path::Path::new(env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"));
+    let repo = product_root::root();
     let output = Command::new(env!("CARGO_BIN_EXE_marty-deploy"))
         .arg("validate")
         .arg("--repo-root")

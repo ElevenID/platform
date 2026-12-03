@@ -1,7 +1,7 @@
 //! Explicitly opted-in real-component development qualification.
 //!
 //! The published fixture package is authenticated and retained unchanged. A
-//! separate unsigned development copy adds the compile-time installer layers
+//! separate unsigned development copy adds the installer test layers
 //! and their local-control listener configuration. Neither that copy nor the local executable is represented as a signed
 //! release. No production verifier, dispatch, credential contract or policy is
 //! bypassed or modified by this test-only module.
@@ -36,35 +36,11 @@ const HOLD: &str = "Owned application startup observations recorded. Explicit lo
 const HELPER_IDENTITY: &str = "unknown:unreleased";
 #[cfg(feature = "installer-development")]
 const HELPER_IDENTITY: &str = crate::installer_development_image::HELPER_IDENTITY;
-const LAYERS: [(&str, &[u8]); 4] = [
-    (
-        "deploy-config/compose/selfhost-installer/compose.bootstrap.yml",
-        include_bytes!(concat!(
-            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
-            "/deploy-config/compose/selfhost-installer/compose.bootstrap.yml"
-        )),
-    ),
-    (
-        "deploy-config/compose/selfhost-installer/compose.installer.yml",
-        include_bytes!(concat!(
-            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
-            "/deploy-config/compose/selfhost-installer/compose.installer.yml"
-        )),
-    ),
-    (
-        "deploy-config/compose/selfhost-installer/compose.runtime.yml",
-        include_bytes!(concat!(
-            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
-            "/deploy-config/compose/selfhost-installer/compose.runtime.yml"
-        )),
-    ),
-    (
-        "docker/openbao-selfhost-installer.hcl",
-        include_bytes!(concat!(
-            env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
-            "/docker/openbao-selfhost-installer.hcl"
-        )),
-    ),
+const LAYERS: [&str; 4] = [
+    "deploy-config/compose/selfhost-installer/compose.bootstrap.yml",
+    "deploy-config/compose/selfhost-installer/compose.installer.yml",
+    "deploy-config/compose/selfhost-installer/compose.runtime.yml",
+    "docker/openbao-selfhost-installer.hcl",
 ];
 
 fn need(value: bool, message: &str) -> Result<()> {
@@ -169,7 +145,7 @@ fn exclusive(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(path)
         .map_err(|_| "development evidence already exists or cannot be created")?;
-    file.write_all(bytes)
+    file.write_all(&bytes)
         .and_then(|_| file.sync_all())
         .map_err(|_| "development evidence write failed")?;
     fs::set_permissions(path, fs::Permissions::from_mode(mode))
@@ -585,7 +561,11 @@ fn copy_bundle(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
-fn development_bundle(installation: &Path, authenticated: &Path) -> Result<(PathBuf, Value)> {
+fn development_bundle(
+    installation: &Path,
+    authenticated: &Path,
+    layers: &Path,
+) -> Result<(PathBuf, Value)> {
     let outer = installation.join("development-package");
     fs::create_dir(&outer).map_err(|_| "development package parent must be new")?;
     fs::set_permissions(&outer, fs::Permissions::from_mode(0o700))
@@ -607,7 +587,9 @@ fn development_bundle(installation: &Path, authenticated: &Path) -> Result<(Path
         })
         .collect::<Result<_>>()?;
     let mut records = Vec::new();
-    for (name, bytes) in LAYERS {
+    for name in LAYERS {
+        let bytes = fs::read(layers.join(name))
+            .map_err(|_| format!("development fixture layer unavailable: {name}"))?;
         need(
             marker["files"].get(name).is_none(),
             "published fixture unexpectedly already includes development layer",
@@ -637,13 +619,13 @@ fn development_bundle(installation: &Path, authenticated: &Path) -> Result<(Path
                     .into(),
             );
         }
-        exclusive(&bundle.join(name), bytes, 0o644)?;
-        let hash = release::sha256(bytes);
+        exclusive(&bundle.join(name), &bytes, 0o644)?;
+        let hash = release::sha256(&bytes);
         marker["files"]
             .as_object_mut()
             .ok_or("development marker files absent")?
             .insert(name.into(), json!(hash));
-        records.push(json!({"path":name,"sha256":hash,"bytes":bytes.len(),"authentication":"compiled into unsigned development test executable"}));
+        records.push(json!({"path":name,"sha256":hash,"bytes":bytes.len(),"authentication":"read from pinned test inputs for unsigned development"}));
     }
     marker["directories"] = json!(directories);
     let bytes = encoded(&marker)?;
@@ -699,7 +681,10 @@ fn local_development_layers_preserve_authenticated_original_and_refuse_replaceme
         &original_marker,
         0o644,
     )?;
-    let (developed, record) = development_bundle(&installation, &authenticated)?;
+    let layers = std::env::var_os("MARTY_OPERATOR_TEST_SIGNED_DEVELOPMENT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(crate::product_test_fixture::root);
+    let (developed, record) = development_bundle(&installation, &authenticated, &layers)?;
     need(
         fs::read(authenticated.join(".marty-selfhost-bundle.json"))
             .map_err(|_| "original marker missing")?
@@ -724,7 +709,7 @@ fn local_development_layers_preserve_authenticated_original_and_refuse_replaceme
     )
     .map_err(|_| "development marker invalid")?;
     let expected_files: BTreeSet<_> = std::iter::once("original.txt")
-        .chain(LAYERS.iter().map(|(name, _)| *name))
+        .chain(LAYERS)
         .collect();
     let actual_files: BTreeSet<_> = marker["files"]
         .as_object()
@@ -736,17 +721,19 @@ fn local_development_layers_preserve_authenticated_original_and_refuse_replaceme
         actual_files == expected_files,
         "development overlay added an unexpected file",
     )?;
-    for (name, bytes) in LAYERS {
+    for name in LAYERS {
+        let bytes = fs::read(layers.join(name))
+            .map_err(|_| format!("development fixture layer unavailable: {name}"))?;
         need(
             fs::read(developed.join(name)).map_err(|_| "development layer missing")? == bytes
-                && marker["files"][name] == release::sha256(bytes),
+                && marker["files"][name] == release::sha256(&bytes),
             "development layer content binding differs",
         )?;
     }
     let another = directory.path().join("another-installation");
     fs::create_dir(&another).map_err(|_| "second fixture installation unavailable")?;
     need(
-        development_bundle(&another, &developed).is_err(),
+        development_bundle(&another, &developed, &layers).is_err(),
         "development overlay replaced already inventoried layers",
     )
 }
@@ -940,7 +927,8 @@ fn actual_pinned_marty_components_with_unsigned_compose_layers() -> Result<()> {
             "authenticated-fixture-bundle-validation.json",
             &serde_json::to_vec(&original_report).map_err(|_| "fixture report encoding failed")?,
         )?;
-        let (bundle, development) = development_bundle(&installation, &authenticated)?;
+        let (bundle, development) =
+            development_bundle(&installation, &authenticated, &crate::product_test_fixture::root())?;
         let report = installer_bundle::validate_bundle(&bundle, &inventory, &lock)?;
         state.write_evidence("development-package.json", &encoded(&development)?)?;
         state.write_evidence(

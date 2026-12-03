@@ -188,7 +188,7 @@ fn source_fixture(
     root: &Path,
     selection: &Selection,
 ) -> (PathBuf, PathBuf, PathBuf) {
-    let source = PathBuf::from(env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"))
+    let source = crate::product_test_fixture::root()
         .canonicalize()
         .unwrap();
     let manifest: Value = serde_json::from_slice(
@@ -682,10 +682,8 @@ fn native_compose_full_profile_keeps_restricted_issuance_credentials() {
     let selection = full_selection();
     let workflows = selection.configuration.workflows.as_ref().unwrap();
     let (bundle, env, cloudflare) = source_fixture(&executable, root, &selection);
-    let baseline_ready = include_str!(concat!(
-        env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"),
-        "/docker-compose.selfhost.prod.yml"
-    ))
+    let baseline = crate::product_test_fixture::text("docker-compose.selfhost.prod.yml");
+    let baseline_ready = baseline
     .lines()
     .find_map(|line| {
         line.trim()

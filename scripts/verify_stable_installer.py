@@ -22,6 +22,11 @@ ARTIFACT_LIMITS = {
     "prepared-selfhost-bundle.zip": 256 * 1024 * 1024,
     "prepared-selfhost-images.json": 64 * 1024,
 }
+PRODUCT_INVENTORY = "operator-product-inventory.json"
+PRODUCT_ARTIFACT_LIMITS = {
+    name: ARTIFACT_LIMITS[name]
+    for name in ("prepared-selfhost-bundle.zip", "prepared-selfhost-images.json")
+}
 SIDECAR_LIMIT = 1024 * 1024
 INVENTORY_FIELDS = {
     "schema", "repository", "source_sha", "release_tag", "platform",
@@ -54,17 +59,32 @@ def verify_nightly_release(directory: Path, *, source_sha: str, tag: str, run_id
                    producer_repository=producer_repository, workflow=NIGHTLY_WORKFLOW)
 
 
+def verify_product_release(directory: Path, *, source_sha: str, tag: str, run_id: int,
+                           run_attempt: int, gh: Path, cosign: Path,
+                           producer_repository: str = REPOSITORY) -> dict:
+    """Verify the independent stable product used to build the Platform operator."""
+    require(re.fullmatch(STABLE_TAG, tag) is not None, "an exact stable release tag is required")
+    return _verify(directory, source_sha=source_sha, tag=tag, run_id=run_id,
+                   run_attempt=run_attempt, gh=gh, cosign=cosign,
+                   producer_repository=producer_repository, workflow=WORKFLOW,
+                   inventory_name=PRODUCT_INVENTORY,
+                   schema="elevenid.operator-product-inventory/v1",
+                   artifact_limits=PRODUCT_ARTIFACT_LIMITS)
+
+
 def _verify(directory: Path, *, source_sha: str, tag: str, run_id: int,
             run_attempt: int, gh: Path, cosign: Path, producer_repository: str,
-            workflow: str) -> dict:
+            workflow: str, inventory_name: str = INVENTORY,
+            schema: str = "elevenid.installer-inventory/v1",
+            artifact_limits: dict[str, int] = ARTIFACT_LIMITS) -> dict:
     """The caller authenticates the tools and excludes concurrent stage writers."""
     require(producer_repository in PRODUCER_REPOSITORIES, "invalid expected installer repository")
     for value in (run_id, run_attempt):
         require(type(value) is int and 0 < value < 2**53, "invalid producer integer")
-    local_file(directory / INVENTORY, private=True, maximum=64 * 1024)
-    inventory = read_json((directory / INVENTORY).read_bytes())
+    local_file(directory / inventory_name, private=True, maximum=64 * 1024)
+    inventory = read_json((directory / inventory_name).read_bytes())
     expected = {
-        "schema": "elevenid.installer-inventory/v1", "repository": producer_repository,
+        "schema": schema, "repository": producer_repository,
         "source_sha": source_sha, "release_tag": tag, "platform": "linux/amd64",
         "build_run_id": run_id, "build_run_attempt": run_attempt,
     }
@@ -72,21 +92,21 @@ def _verify(directory: Path, *, source_sha: str, tag: str, run_id: int,
             and all(inventory[key] == value and type(inventory[key]) is type(value)
                     for key, value in expected.items()), "installer inventory identity differs")
     entries = inventory["artifacts"]
-    require(isinstance(entries, list) and len(entries) == len(ARTIFACT_LIMITS),
+    require(isinstance(entries, list) and len(entries) == len(artifact_limits),
             "installer artifact count differs")
     seen = set()
     for entry in entries:
         require(isinstance(entry, dict) and set(entry) == {"name", "sha256", "size"},
                 "invalid installer artifact")
         name, size, digest = entry["name"], entry["size"], entry["sha256"]
-        require(isinstance(name, str) and name in ARTIFACT_LIMITS and name not in seen,
+        require(isinstance(name, str) and name in artifact_limits and name not in seen,
                 "installer artifact allowlist differs")
         seen.add(name)
-        require(type(size) is int and 0 < size <= ARTIFACT_LIMITS[name]
+        require(type(size) is int and 0 < size <= artifact_limits[name]
                 and isinstance(digest, str) and DIGEST.fullmatch(digest) is not None,
                 "invalid installer artifact size or digest")
         asset = directory / name
-        local_file(asset, private=True, maximum=ARTIFACT_LIMITS[name])
+        local_file(asset, private=True, maximum=artifact_limits[name])
         require(asset.stat().st_size == size, "installer artifact size differs")
         with asset.open("rb") as stream:
             require(hashlib.file_digest(stream, "sha256").hexdigest() == digest,
@@ -101,7 +121,7 @@ def _verify(directory: Path, *, source_sha: str, tag: str, run_id: int,
     images = {**services, "openbao_didcomm_image": image_lock["openbao_didcomm_image"]}
     require(inventory["images"] == images and all(ROLE.fullmatch(name) and isinstance(image, str)
             and IMAGE.fullmatch(image) for name, image in images.items()), "installer image inventory differs")
-    for name in (INVENTORY, *ARTIFACT_LIMITS):
+    for name in (inventory_name, *artifact_limits):
         proof, signature = (directory / (name + suffix)
                             for suffix in (".provenance.jsonl", ".sigstore.json"))
         local_file(proof, private=True, maximum=SIDECAR_LIMIT)

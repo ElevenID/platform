@@ -15,6 +15,9 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+#[path = "support/product_root.rs"]
+mod product_root;
+
 const CORE_BUNDLE_SERVICES: [&str; 28] = [
     "applicant",
     "auth",
@@ -396,7 +399,7 @@ fn actual_installer_layers_keep_native_dependencies_and_exclude_setup_on_restart
     assert!(bundle.is_absolute() && supplied_env.is_absolute());
     let source = std::env::var_os("MARTY_INSTALLER_SOURCE_ROOT")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("MARTY_OPERATOR_TEST_PRODUCT_REPO")));
+        .unwrap_or_else(product_root::root);
     assert_actual_installer_layers(&executable, &bundle, &source, &supplied_env);
 }
 
@@ -407,7 +410,7 @@ fn packaged_source_installer_layers_keep_native_dependencies_and_exclude_setup_o
     let temp = PrivateFixture::new();
     let root = temp.path();
     baseline(&executable, root);
-    let source = PathBuf::from(env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"))
+    let source = product_root::root()
         .canonicalize()
         .unwrap();
     let manifest: Value = serde_json::from_slice(
@@ -2144,7 +2147,7 @@ fn actual_aws_foundation_removes_managed_providers_and_preserves_native_lifecycl
     let temp = PrivateFixture::new();
     let root = temp.path();
     baseline(&executable, root);
-    let source = PathBuf::from(env!("MARTY_OPERATOR_TEST_PRODUCT_REPO"))
+    let source = product_root::root()
         .canonicalize()
         .unwrap();
     let mut raw = String::new();

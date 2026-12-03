@@ -62,16 +62,7 @@ fn base_asset(asset: &str) -> &str {
         .unwrap_or(asset)
 }
 fn valid_tag(tag: &str) -> bool {
-    let pattern = regex::Regex::new(r"\Av(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-nightly\.(20[0-9]{6})\.([1-9][0-9]*))?\z").unwrap();
-    if tag.len() > 160 {
-        return false;
-    }
-    let Some(capture) = pattern.captures(tag) else {
-        return false;
-    };
-    capture
-        .get(4)
-        .is_none_or(|date| chrono::NaiveDate::parse_from_str(date.as_str(), "%Y%m%d").is_ok())
+    tag.len() <= 160 && crate::installer_release::release_tier(tag).is_ok()
 }
 fn asset_url(repository: &str, tag: &str, asset: &str) -> Result<Url> {
     let base = base_asset(asset);
