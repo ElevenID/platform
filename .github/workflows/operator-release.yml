@@ -13,6 +13,12 @@ on:
         description: Exact version for the candidate operator
         required: true
         type: string
+      product_inventory:
+        description: Select the legacy installer inventory or the independent product inventory
+        type: choice
+        required: true
+        default: installer
+        options: [installer, product]
       product_repository:
         description: Original producer of the immutable application release
         required: true
@@ -44,6 +50,7 @@ permissions: {}
 env:
   INVENTORY_VERSION: ${{ inputs.inventory_version }}
   PLATFORM_TAG: ${{ inputs.platform_tag }}
+  PRODUCT_INVENTORY_MODE: ${{ inputs.product_inventory }}
   PRODUCT_REPOSITORY: ${{ inputs.product_repository }}
   PRODUCT_TAG: ${{ inputs.product_tag }}
   PRODUCT_SHA: ${{ inputs.product_source_sha }}
@@ -157,7 +164,9 @@ jobs:
             "$ROOT/cosign" sign-blob --yes --bundle "$file.sigstore.json" "$file"
             chmod 600 "$file" "$file.sigstore.json" "$file.provenance.jsonl"
           done
-          chmod 600 "$ROOT/subjects/operator-product-inputs.json" "$ROOT"/assets/installer-inventory.json*
+          inventory="$ROOT/assets/${PRODUCT_INVENTORY_NAME:?}"
+          chmod 600 "$ROOT/subjects/operator-product-inputs.json" "$inventory" \
+            "$inventory.sigstore.json" "$inventory.provenance.jsonl"
           native_selection=()
           if [[ "$INVENTORY_VERSION" == 2 ]]; then
             native_selection=(--inventory-version 2)
@@ -169,7 +178,7 @@ jobs:
           "$ROOT/target/x86_64-unknown-linux-musl/release/marty-deploy" verify-platform-operator \
             "${native_selection[@]}" "$ROOT/subjects" "$ROOT" "$ROOT/gh" \
             "$GITHUB_SHA" "$PLATFORM_TAG" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$PRODUCT_INPUTS_SHA256" \
-            "$ROOT/assets/installer-inventory.json"
+            "$inventory"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ${{ inputs.inventory_version == '2' && 'platform-operator-dual-candidate' || 'platform-operator-candidate' }}-${{ github.run_id }}-${{ github.run_attempt }}

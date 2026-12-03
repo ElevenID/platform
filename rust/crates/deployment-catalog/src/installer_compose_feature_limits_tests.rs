@@ -25,13 +25,7 @@ fn evidence(inputs: &mut ComposeInputs, name: &str) {
 fn layer(bundle: &Path, name: &str) -> BoundFile {
     let path = bundle.join(name);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    // The prepared bundle renames the production source to docker-compose.yml.
-    let source_name = if name == "docker-compose.yml" {
-        "docker-compose.selfhost.prod.yml"
-    } else {
-        name
-    };
-    let source = Path::new(env!("MARTY_OPERATOR_TEST_PRODUCT_REPO")).join(source_name);
+    let source = compose_fixture_path(name);
     fs::copy(&source, &path)
         .unwrap_or_else(|error| panic!("fixture layer {}: {error}", source.display()));
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
