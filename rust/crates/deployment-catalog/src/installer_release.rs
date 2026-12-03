@@ -57,8 +57,14 @@ pub fn release_tier(tag: &str) -> Result<&'static str> {
     let regex = regex::Regex::new(r"\Av(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-nightly\.(20[0-9]{6})\.([1-9][0-9]*))?\z").unwrap();
     let captures = regex.captures(tag).ok_or("invalid installer release tag")?;
     if let Some(date) = captures.get(4) {
-        chrono::NaiveDate::parse_from_str(date.as_str(), "%Y%m%d")
-            .map_err(|_| "invalid nightly calendar date")?;
+        // The regex already restricts the capture to eight ASCII digits.
+        let date = date.as_str();
+        let error = "invalid nightly calendar date";
+        let year = date[..4].parse().map_err(|_| error)?;
+        let month = date[4..6].parse::<u8>().map_err(|_| error)?;
+        let day = date[6..].parse().map_err(|_| error)?;
+        let month = time::Month::try_from(month).map_err(|_| error)?;
+        time::Date::from_calendar_date(year, month, day).map_err(|_| error)?;
         Ok("nightly")
     } else {
         Ok("stable")
@@ -2027,5 +2033,20 @@ mod tests {
             verify_gh_certificate(raw.as_bytes(), PROMOTION_WORKFLOW, &"a".repeat(40), 42, 2)
                 .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod release_calendar_tests {
+    use super::release_tier;
+
+    #[test]
+    fn validates_nightly_calendar_dates_and_keeps_stable_tags() {
+        assert_eq!(release_tier("v1.2.3"), Ok("stable"));
+        assert_eq!(release_tier("v1.2.3-nightly.20000229.1"), Ok("nightly"));
+        assert_eq!(release_tier("v1.2.3-nightly.20240229.1"), Ok("nightly"));
+        for date in ["20260229", "20261131", "20261301", "20260001", "20260100"] {
+            assert!(release_tier(&format!("v1.2.3-nightly.{date}.1")).is_err());
+        }
     }
 }
