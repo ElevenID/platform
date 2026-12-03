@@ -179,11 +179,11 @@ are scoped to test compilation and invocation. Feature-profile bounds tests
 read both generation Compose overlays from the same signed inputs embedded
 in the operator. The other test-only files still come from the pinned checkout.
 
-Both Linux architectures replay native verification of the immutable
-application bundle in the standalone signed product test target. The target
-uses the authenticated bundle and receipt and the pinned verification tools.
-The arm64 smoke needs no application source checkout. The amd64 lane still
-uses the pinned checkout for the separate CLI, unit and packager suites.
+Protected CI qualifies the Linux amd64 operator against an authenticated
+application bundle and its signed receipt. It stages the pinned application
+test inputs for the separate CLI, unit and packager suites. The historical
+dual-architecture inventory remains verifiable with both original binaries
+and their proofs.
 
 The operator uses only public-key conversion from Marty Core. The standalone
 lockfile requires public Marty Core and MMF Git sources. It excludes the
@@ -317,11 +317,11 @@ journey results from the staged and published acquisitions.
 The protected-main Publish immutable platform operator candidate workflow
 selects a successful operator build by its source, run and attempt. It
 authenticates the archived candidate against the selected application input
-receipt and operator inventory digests. It publishes seven assets for a
-version 1 inventory and ten for version 2 as an immutable prerelease at the
-exact tag. It then re-downloads each asset anonymously and records its digest. A matching draft can resume after an
-interruption. A matching immutable release is verified again. Conflicting
-tags, drafts and assets require reconciliation before publication.
+receipt and operator inventory digests. It publishes the seven Linux amd64
+version 1 assets as an immutable prerelease at the exact tag. It then
+downloads each asset anonymously and records its digest. A matching draft can
+resume after an interruption. A matching immutable release is verified again.
+Conflicting tags, drafts and assets require reconciliation before publication.
 
 The publisher uses `PLATFORM_RELEASE_POLICY_TOKEN` with platform repository
 Administration read access for the immutable-release policy lookup. GitHub
@@ -415,6 +415,42 @@ The application transport still owns fresh namespace initialization,
 credential provisioning, renewal and recovery. Its migration must compare the
 signed catalogs with the native operator contracts before any cluster writes
 and preserve the existing lifecycle tests.
+
+### Acquiring the selected operator and product
+
+On the qualification host, use the Platform and Application tags, source
+commits, run IDs and attempts from the independently reviewed selection.
+The Platform selection also supplies the expected product input receipt and
+operator inventory digests. Select the original Application signer even when
+its retained repository ID resolves to the renamed download route.
+
+Use an absolute destination that does not exist inside a private, caller-owned
+directory. Supply the pinned GitHub CLI and Cosign for the qualification host
+architecture. The staged phase reads the exact original GitHub Actions ZIP
+using a read-only Actions credential in `GH_TOKEN`. Pass `--archive` to use a
+retained original ZIP with the same authenticated artifact metadata. The
+published phase acquires the operator anonymously from the immutable Platform
+prerelease. Both phases acquire the immutable stable Application release by
+retained repository ID and compare its rebuilt input receipt byte for byte
+with the receipt authenticated by the Platform operator inventory.
+
+```sh
+python3 scripts/acquire_platform_product_pair.py "$phase" \
+  --tag "$platform_tag" --source "$platform_source" \
+  --run "$platform_run" --attempt "$platform_attempt" --inventory-version 1 \
+  --inputs-sha "$product_inputs_sha256" --inventory-sha "$operator_inventory_sha256" \
+  --application-repository "$application_signer" --application-tag "$application_tag" \
+  --application-source "$application_source" --application-run "$application_run" \
+  --application-attempt "$application_attempt" --destination "$phase_destination" \
+  --gh "$pinned_gh" --cosign "$pinned_cosign"
+```
+
+Run this command with a separate destination for each phase. Use inventory
+version 2 to verify an exact historical dual-architecture selection. Retain
+`candidate-pair.json`, `operator/acquisition.json` and the authenticated
+subjects for the matching installed observation. These files establish
+acquisition and product identity. Installed readiness requires separate
+fresh-install, upgrade, rollback and recovery evidence.
 
 ### Binding candidate acquisition to the retained installation
 
