@@ -1,9 +1,12 @@
 """Acquisition keeps the staged and anonymous paths distinct."""
+from hashlib import sha256
+from io import BytesIO
 import json
 import os
 from pathlib import Path
 import stat
 import sys
+from urllib.error import HTTPError
 import zipfile
 
 import pytest
@@ -56,6 +59,65 @@ def test_staged_acquisition_requires_exact_archive(tmp_path, monkeypatch, change
     assert json.loads((output / "acquisition.json").read_bytes()) == record
     if os.name == "posix":
         assert all(path.stat().st_mode & 0o777 == 0o600 for path in (output / "assets").iterdir())
+
+
+
+@pytest.mark.parametrize("failure", [None, "redirect", "overrun", "short", "checksum"])
+def test_staged_download_selects_original_archive_and_keeps_token_on_api(tmp_path, monkeypatch, failure):
+    tmp_path.chmod(0o700)
+    candidate = fixture(1)
+    buffer = BytesIO()
+    with zipfile.ZipFile(buffer, "w") as packed:
+        for name in candidate.asset_limits:
+            entry = zipfile.ZipInfo(name)
+            entry.create_system = 3
+            entry.external_attr = (stat.S_IFREG | 0o600) << 16
+            packed.writestr(entry, name.encode())
+    archive = buffer.getvalue()
+    metadata = {"id": 77, "size_in_bytes": len(archive), "digest": f"sha256:{sha256(archive).hexdigest()}"}
+    storage = "https://productionresultssa9.blob.core.windows.net/artifact?proof=example"
+    if failure == "redirect":
+        storage = "https://example.org/artifact?proof=example"
+
+    class Github:
+        def __init__(self, token):
+            self.token = token
+            self.api = self
+
+        def open(self, request, *, timeout):
+            if request.full_url.startswith("https://api.github.com/"):
+                assert request.full_url == "https://api.github.com/repos/ElevenID/platform/actions/artifacts/77/zip"
+                assert request.get_header("Authorization") == "Bearer actions-token"
+                raise HTTPError(request.full_url, 302, "Redirect", {"Location": storage}, None)
+            assert failure != "redirect"
+            assert request.full_url == storage and request.get_header("Authorization") is None
+            payload = archive
+            if failure == "overrun":
+                payload += b"x"
+            if failure == "short":
+                payload = payload[:-1]
+            if failure == "checksum":
+                payload = b"x" + payload[1:]
+            return BytesIO(payload)
+
+    monkeypatch.setattr(acquisition, "Github", Github)
+    monkeypatch.setattr(acquisition, "candidate_artifact_metadata", lambda client, selected: metadata)
+    monkeypatch.setattr(acquisition, "verify_tools", lambda *tools: None)
+    monkeypatch.setattr(acquisition, "staged_assets", lambda *args: {})
+    output = tmp_path / "acquired"
+
+    def acquire():
+        return acquisition.acquire("staged", output, candidate, Path("/gh"), Path("/cosign"),
+                                   token="actions-token")
+
+    if failure is not None:
+        with pytest.raises(ValueError):
+            acquire()
+        assert not output.exists()
+    else:
+        assert acquire()["origin"] == {"artifact_id": 77, "archive_bytes": len(archive),
+                                       "archive_digest": metadata["digest"]}
+        assert {item.name for item in output.iterdir()} == {"assets", "acquisition.json"}
 
 
 def test_published_acquisition_requires_immutable_release_and_anonymous_assets(tmp_path, monkeypatch):
