@@ -2,16 +2,16 @@
 
 Installation, deployment, release distribution and product lifecycle management.
 
-This repository is the new platform entry point, beginning with the existing
-signed installer bootstrap and independent artifact verification tools extracted
-from [ElevenID/marty-ui](https://github.com/ElevenID/marty-ui).
+Platform owns the installer bootstrap, native deployment operator, and the
+workflows that build signed operator candidates and publish their verified bytes.
+[ElevenID/marty-ui](https://github.com/ElevenID/marty-ui) owns the application
+sources and produces the versioned product inputs consumed by Platform.
 
-**The trusted release producer and download URLs still belong to
-`ElevenID/marty-ui`.** The bootstrap is byte-for-byte identical to source commit
-[`c31f35aa`](https://github.com/ElevenID/marty-ui/commit/c31f35aa3cef6c3665d3bc22576520fa8aeca6d3).
-Its repository identity, signing workflows, pinned verifier binaries, release
-admission checks and immutable artifact digests are preserved. Moving this
-consumer does not change who is allowed to sign or publish a release.
+Historical installers keep their original application download URLs,
+provenance and signer. The independent bootstrap can verify a Platform-signed
+operator paired with an immutable application product release and its matching
+admission. A signed build candidate still needs immutable publication and
+installed qualification before it can be admitted for normal installation.
 
 ## Installer entry point
 
@@ -38,8 +38,10 @@ candidate remains unqualified and does not acquire Ready status.
 The bootstrap downloads and verifies the native deployment operator and its
 release metadata. It does not clone or build the application source. The
 selected operator owns provisioning and retained installation state, including
-managed OpenBao, TLS, external OIDC and lifecycle operations. Its implementation
-and producer workflows remain in the source repository during this phase.
+managed OpenBao, TLS, external OIDC and lifecycle operations. Platform builds
+that operator from its own source and authenticated application product inputs.
+Published historical application operators remain verifiable under their
+original provenance.
 
 The [external OIDC](docs/installer-external-oidc.md) and
 [application settings](docs/installer-application-settings.md) references point
@@ -94,13 +96,13 @@ permissions.
 
 ## Migration status
 
-This first extraction provides the bootstrap and artifact-consumer boundary.
-Native operator compilation, product publication, signed channel promotion,
-deployment catalogs, Helm charts, fresh-install qualification, upgrade,
-rollback and recovery remain with their existing owners until their independent
-replacement gates pass. The current v1 package/descriptor contracts are kept;
-the later cross-repository aggregate manifest must add explicit installer and
-component compatibility constraints without changing existing provenance.
+The source extraction includes native operator compilation, product artifact
+verification, and independent bootstrap admission. The first immutable Platform
+release and the paired application product still need signed selection and
+installed qualification for fresh install, upgrade, rollback and recovery.
+Application publication, deployment catalogs and Helm consumers migrate through
+their existing compatibility gates. Historical package descriptors and original
+release proofs remain supported.
 
 See the [extraction record](docs/extraction.md),
 [ownership and follow-up work](docs/ownership.md), and

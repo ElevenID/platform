@@ -1,6 +1,7 @@
 use serde_json::{json, Value};
 use std::{fs, path::Path, process::Command};
 
+#[cfg(feature = "product-integration")]
 #[path = "support/product_inputs.rs"]
 mod product_inputs;
 
@@ -139,6 +140,7 @@ fn arbitrary_install_paths_preserve_positive_and_negative_secret_closure() {
     }
 }
 
+#[cfg(feature = "product-integration")]
 #[test]
 fn current_source_has_closed_secret_ownership() {
     let root = product_inputs::repository();

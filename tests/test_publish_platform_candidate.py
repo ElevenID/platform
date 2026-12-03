@@ -55,8 +55,7 @@ def test_select_artifact_binds_metadata_to_exact_attempt(version, name):
 
 
 class ReleaseClient:
-    def __init__(self, publication=CANDIDATE):
-        self.publication = publication
+    def __init__(self):
         self.release = None
         self.tag_commit = None
         self.enabled = True
@@ -69,13 +68,13 @@ class ReleaseClient:
         if path.endswith("/immutable-releases"):
             assert policy and method == "GET"
             return {"enabled": self.enabled}
-        if path.endswith(f"/git/ref/tags/{self.publication.tag}"):
+        if path.endswith("/git/ref/tags/v1.2.3"):
             if self.tag_commit is None:
                 assert optional
                 return None
-            return {"ref": f"refs/tags/{self.publication.tag}", "object": {"type": "commit", "sha": self.tag_commit}}
+            return {"ref": "refs/tags/v1.2.3", "object": {"type": "commit", "sha": self.tag_commit}}
         if path.endswith("/git/refs"):
-            assert method == "POST" and body == {"ref": f"refs/tags/{self.publication.tag}", "sha": self.publication.source}
+            assert method == "POST" and body == {"ref": "refs/tags/v1.2.3", "sha": CANDIDATE.source}
             self.tag_commit = body["sha"]
             return {}
         if path.endswith("/releases?per_page=100&page=1"):

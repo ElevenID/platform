@@ -22,7 +22,6 @@ REPOSITORY_ID = "1140864197"
 PLATFORM_OPERATOR_REPOSITORY = "ElevenID/platform"
 PLATFORM_OPERATOR_REPOSITORY_ID = "1459541945"
 PLATFORM_OPERATOR_WORKFLOW = ".github/workflows/operator-release.yml"
-PLATFORM_PROMOTION_WORKFLOW = ".github/workflows/installer-promote.yml"
 ISSUER = "https://token.actions.githubusercontent.com"
 REF = "refs/heads/main"
 MAX_OUTPUT = 4 * 1024 * 1024
@@ -32,7 +31,7 @@ Run = Callable[[list[str]], str]
 def producer_identifier(repository: str, workflow: str) -> str:
     if repository in PRODUCER_REPOSITORIES and workflow != PLATFORM_OPERATOR_WORKFLOW:
         return REPOSITORY_ID
-    if repository == PLATFORM_OPERATOR_REPOSITORY and workflow in (PLATFORM_OPERATOR_WORKFLOW, PLATFORM_PROMOTION_WORKFLOW):
+    if (repository, workflow) == (PLATFORM_OPERATOR_REPOSITORY, PLATFORM_OPERATOR_WORKFLOW):
         return PLATFORM_OPERATOR_REPOSITORY_ID
     raise ValueError("invalid expected installer identity")
 

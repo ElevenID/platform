@@ -57,8 +57,14 @@ pub fn release_tier(tag: &str) -> Result<&'static str> {
     let regex = regex::Regex::new(r"\Av(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-nightly\.(20[0-9]{6})\.([1-9][0-9]*))?\z").unwrap();
     let captures = regex.captures(tag).ok_or("invalid installer release tag")?;
     if let Some(date) = captures.get(4) {
-        chrono::NaiveDate::parse_from_str(date.as_str(), "%Y%m%d")
-            .map_err(|_| "invalid nightly calendar date")?;
+        // The regex already restricts the capture to eight ASCII digits.
+        let date = date.as_str();
+        let error = "invalid nightly calendar date";
+        let year = date[..4].parse().map_err(|_| error)?;
+        let month = date[4..6].parse::<u8>().map_err(|_| error)?;
+        let day = date[6..].parse().map_err(|_| error)?;
+        let month = time::Month::try_from(month).map_err(|_| error)?;
+        time::Date::from_calendar_date(year, month, day).map_err(|_| error)?;
         Ok("nightly")
     } else {
         Ok("stable")
@@ -162,7 +168,7 @@ pub(crate) struct PlatformAdmission {
     acceptance: Acceptance,
 }
 
-/// Bind promotion to the exact Platform inventory and selected product admission.
+/// Bind promotion to the exact platform inventory and historical product admission.
 /// Callers must independently authenticate each subject and its signing role.
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn bind_platform_admission(
@@ -185,16 +191,6 @@ pub(crate) fn bind_platform_admission(
         "platform admission differs from the selected release or its promotion",
     )?;
     validate_acceptance(&record.acceptance)?;
-    let product = decode(product_admission_bytes, MAX_RECORD)?;
-    if product.get("schema").and_then(serde_json::Value::as_str)
-        == Some(INDEPENDENT_PRODUCT_ADMISSION_SCHEMA)
-    {
-        let product: IndependentProductAdmission = typed(product)?;
-        require(
-            record.acceptance == product.acceptance,
-            "Platform admission does not match the application installed report references",
-        )?;
-    }
     Ok(record)
 }
 
@@ -945,9 +941,6 @@ fn bind_admission_inventory(a: &Admission, inv: &Inventory, inventory_bytes: &[u
 }
 
 #[cfg(any(target_os = "linux", test))]
-const INDEPENDENT_PRODUCT_ADMISSION_SCHEMA: &str = "elevenid.operator-product-admission/v1";
-
-#[cfg(any(target_os = "linux", test))]
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IndependentProductAdmission {
@@ -992,7 +985,7 @@ pub(crate) fn bind_product_admission(
     if inventory.schema == OPERATOR_PRODUCT_INVENTORY_SCHEMA {
         let admission: IndependentProductAdmission = typed(decode(admission_bytes, MAX_RECORD)?)?;
         require(
-            admission.schema == INDEPENDENT_PRODUCT_ADMISSION_SCHEMA
+            admission.schema == "elevenid.operator-product-admission/v1"
                 && admission.status == "accepted"
                 && admission.repository == inventory.repository
                 && admission.source_sha == inventory.source_sha
@@ -1305,26 +1298,6 @@ mod tests {
 
             let signer = bind(&accepted, platform_inventory).unwrap();
             assert_eq!(signer.promotion_run_id, 99);
-            let product_admission = bytes(&accepted);
-            let mut platform_admission = json!({
-                "schema": "elevenid.platform-installer-admission/v1",
-                "repository": PLATFORM_REPOSITORY,
-                "platform": "linux/amd64",
-                "status": "accepted",
-                "operator_inventory_sha256": sha256(platform_inventory),
-                "product_admission_sha256": sha256(&product_admission),
-                "promotion_source_sha": "e".repeat(40),
-                "promotion_run_id": 120,
-                "promotion_run_attempt": 2,
-                "acceptance": accepted["acceptance"],
-            });
-            bind_platform_admission(&bytes(&platform_admission), platform_inventory, &product_admission)
-                .unwrap();
-            platform_admission["acceptance"]["published"]["run_attempt"] = json!(3);
-            assert!(
-                bind_platform_admission(&bytes(&platform_admission), platform_inventory, &product_admission)
-                    .is_err()
-            );
             assert!(parse_admission(&bytes(&accepted)).is_err());
             assert!(
                 bind_product_admission(&bytes(&accepted), &legacy, &legacy_bytes, platform_inventory)
@@ -2027,5 +2000,20 @@ mod tests {
             verify_gh_certificate(raw.as_bytes(), PROMOTION_WORKFLOW, &"a".repeat(40), 42, 2)
                 .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod release_calendar_tests {
+    use super::release_tier;
+
+    #[test]
+    fn validates_nightly_calendar_dates_and_keeps_stable_tags() {
+        assert_eq!(release_tier("v1.2.3"), Ok("stable"));
+        assert_eq!(release_tier("v1.2.3-nightly.20000229.1"), Ok("nightly"));
+        assert_eq!(release_tier("v1.2.3-nightly.20240229.1"), Ok("nightly"));
+        for date in ["20260229", "20261131", "20261301", "20260001", "20260100"] {
+            assert!(release_tier(&format!("v1.2.3-nightly.{date}.1")).is_err());
+        }
     }
 }

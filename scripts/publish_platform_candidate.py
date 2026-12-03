@@ -229,18 +229,6 @@ def check_release(release, candidate, expected, *, draft):
 
 
 def publish(client, directory, candidate, expected):
-    def validate_new():
-        # Existing immutable releases retain their original verification.
-        # Refuse superseded dynamic artifacts before changing a draft.
-        require_static_operator(directory / OPERATOR)
-        if candidate.inventory_version == 2:
-            require_static_operator(directory / ARM64_OPERATOR, architecture="arm64")
-
-    return publish_prerelease(client, directory, candidate, expected,
-                              name=f"Platform operator candidate {candidate.tag}", validate_new=validate_new)
-
-
-def publish_prerelease(client, directory, candidate, expected, *, name, validate_new=None):
     candidate.validate()
     require(expected.keys() == candidate.asset_limits.keys(), "publication asset roster differs from selected inventory")
     release = find_release(client, candidate.tag)
@@ -249,8 +237,11 @@ def publish_prerelease(client, directory, candidate, expected, *, name, validate
         check_release(release, candidate, expected, draft=False)
         return release["id"]
 
-    if validate_new is not None:
-        validate_new()
+    # Existing immutable releases above retain their original verification.
+    # Reject superseded dynamic artifacts before creating or modifying a draft.
+    require_static_operator(directory / OPERATOR)
+    if candidate.inventory_version == 2:
+        require_static_operator(directory / ARM64_OPERATOR, architecture="arm64")
 
     def require_immutable():
         require(client.request(f"{REPO}/immutable-releases", policy=True).get("enabled") is True,
@@ -261,7 +252,7 @@ def publish_prerelease(client, directory, candidate, expected, *, name, validate
     if release is None:
         release = client.request(f"{REPO}/releases", method="POST", body={
             "tag_name": candidate.tag, "target_commitish": candidate.source,
-            "name": name, "body": candidate.marker,
+            "name": f"Platform operator candidate {candidate.tag}", "body": candidate.marker,
             "draft": True, "prerelease": True, "make_latest": "false",
         })
     observed = check_release(release, candidate, expected, draft=True)

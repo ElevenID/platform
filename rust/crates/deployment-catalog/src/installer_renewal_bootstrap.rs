@@ -691,8 +691,13 @@ for path in denied:
     else:
         raise AssertionError('private file was readable')
 "#;
+        let python = if Path::new("/usr/bin/python3").is_file() {
+            "/usr/bin/python3"
+        } else {
+            "/usr/local/bin/python3"
+        };
         for target in [uid, 65533] {
-            let mut command = Command::new("/usr/bin/python3");
+            let mut command = Command::new(python);
             command
                 .args(["-I", "-c", script])
                 .arg(temp.path())
