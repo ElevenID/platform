@@ -355,11 +355,7 @@ fn next_inputs(
         environment.extend_from_slice(line.as_bytes());
         environment.push(b'\n');
     }
-    let inventory = crate::installer_release::parse_inventory(
-        &state
-            .inspection()
-            .read_evidence("installer-inventory.json")?,
-    )?;
+    let inventory = crate::installer_verify::read_product_inventory(state.inspection())?;
     selection.append_environment(&mut environment, installation, &inventory.images)?;
     let name = format!(
         "generation-feature-{:06}-application.env",
