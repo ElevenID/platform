@@ -6,6 +6,12 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      fixture_delivery:
+        description: Fixture delivery source
+        required: true
+        default: actions
+        type: choice
+        options: [actions, retained-release]
       fixture_repository:
         description: Application producer repository at signing time
         required: true
@@ -24,12 +30,12 @@ on:
         required: true
         type: string
       fixture_artifact:
-        description: Exact Actions artifact ID
-        required: true
+        description: Exact Actions artifact ID for Actions delivery
+        required: false
         type: string
       fixture_artifact_sha256:
-        description: SHA-256 of the original Actions artifact ZIP
-        required: true
+        description: SHA-256 of the original ZIP for Actions delivery
+        required: false
         type: string
       fixture_archive_sha256:
         description: SHA-256 of the attested inner fixture ZIP
@@ -206,6 +212,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
+          FIXTURE_DELIVERY: ${{ inputs.fixture_delivery }}
           FIXTURE_REPOSITORY: ${{ inputs.fixture_repository }}
           FIXTURE_SOURCE: ${{ inputs.fixture_source }}
           FIXTURE_RUN: ${{ inputs.fixture_run }}
@@ -216,12 +223,21 @@ jobs:
         run: |
           set -euo pipefail
           scratch=${MARTY_OPERATOR_QUALIFICATION_SCRATCH:?}
-          python3 scripts/acquire_application_packager_inputs.py \
-            --repository "$FIXTURE_REPOSITORY" --source "$FIXTURE_SOURCE" \
-            --run-id "$FIXTURE_RUN" --run-attempt "$FIXTURE_ATTEMPT" \
-            --artifact-id "$FIXTURE_ARTIFACT" --artifact-sha256 "$FIXTURE_ARTIFACT_SHA256" \
-            --archive-sha256 "$FIXTURE_ARCHIVE_SHA256" \
-            --gh "$scratch/gh_2.103.2_linux_amd64/bin/gh" --output "$scratch/product-inputs"
+          fixture_args=(--repository "$FIXTURE_REPOSITORY" --source "$FIXTURE_SOURCE"
+            --run-id "$FIXTURE_RUN" --run-attempt "$FIXTURE_ATTEMPT"
+            --archive-sha256 "$FIXTURE_ARCHIVE_SHA256"
+            --gh "$scratch/gh_2.103.2_linux_amd64/bin/gh" --output "$scratch/product-inputs")
+          case "$FIXTURE_DELIVERY" in
+            actions)
+              python3 scripts/acquire_application_packager_inputs.py "${fixture_args[@]}" \
+                --artifact-id "$FIXTURE_ARTIFACT" --artifact-sha256 "$FIXTURE_ARTIFACT_SHA256"
+              ;;
+            retained-release)
+              test -z "$FIXTURE_ARTIFACT" && test -z "$FIXTURE_ARTIFACT_SHA256" || exit 1
+              python3 scripts/acquire_retained_application_packager_inputs.py "${fixture_args[@]}"
+              ;;
+            *) echo "Unsupported Application fixture delivery" >&2; exit 1 ;;
+          esac
       - name: Compile native operator tests and run the CLI and verifier suites
         if: steps.scope.outputs.native-unaffected != 'true'
         env:
