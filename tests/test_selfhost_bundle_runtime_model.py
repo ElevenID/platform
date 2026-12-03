@@ -136,3 +136,25 @@ def test_disconnected_or_weakened_runtime_model_gate_refuses(fault):
 
     with pytest.raises(AssertionError):
         assert_connected(changed)
+
+
+def test_hosted_fixture_replay_uses_the_same_packager_and_compose_inputs():
+    workflow = read(".github/workflows/ci.yml")
+    protection = workflow.index("- name: Require protected fixture replay")
+    historical = workflow.index("- name: Stage the pinned application product fixtures")
+    authenticated = workflow.index("- name: Stage the attested Application packager fixture")
+    native = workflow.index("- name: Compile native operator tests and run the CLI and verifier suites")
+    packager = workflow.index("- name: Qualify the platform packager with the application inputs")
+    assert protection < historical < authenticated < native < packager
+    assert '"$PLATFORM_REF_PROTECTED" == true' in workflow[protection:historical]
+    assert "github.event_name != 'workflow_dispatch'" in workflow[historical:authenticated]
+    replay = workflow[authenticated:native]
+    assert "if: github.event_name == 'workflow_dispatch'" in replay
+    assert "scripts/acquire_application_packager_inputs.py" in replay
+    assert '--artifact-id "$FIXTURE_ARTIFACT"' in replay
+    assert '--artifact-sha256 "$FIXTURE_ARTIFACT_SHA256"' in replay
+    assert '--archive-sha256 "$FIXTURE_ARCHIVE_SHA256"' in replay
+    assert '--output "$scratch/product-inputs"' in replay
+    assert '--test-packager-source-dir "$scratch/product-inputs"' in workflow[native:packager]
+    assert 'MARTY_SELFHOST_BUNDLE_TEST_REPO="$scratch/product-inputs"' in workflow[packager:]
+    assert "format('replay-{0}'," in workflow
