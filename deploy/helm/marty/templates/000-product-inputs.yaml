@@ -1,0 +1,4 @@
+{{- $paths := required "chart product input map is missing" (.Files.Get "files/product-input-paths.json") | fromJson -}}
+{{- range $target := $paths -}}
+{{- $_ := required (printf "stage the signed chart product input %s before use" $target) ($.Files.Get $target) -}}
+{{- end -}}
