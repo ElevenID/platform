@@ -43,6 +43,8 @@ that operator from its own source and authenticated application product inputs.
 New Platform operator candidates and their release qualification target Linux
 amd64. The independent bootstrap verifies historical application operators and
 dual-architecture inventories under their original provenance.
+Paired acquisition defaults to the AMD64 inventory. Use `--inventory-version 2`
+when re-verifying a historical dual-architecture candidate.
 
 The [external OIDC](docs/installer-external-oidc.md) and
 [application settings](docs/installer-application-settings.md) references point
