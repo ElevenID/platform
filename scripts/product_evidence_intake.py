@@ -21,7 +21,12 @@ PRODUCT_REPOSITORIES = PACKAGE["PRODUCT_REPOSITORIES"]
 
 SHA256 = re.compile(r"sha256:[0-9a-f]{64}\Z")
 RUN_ID = re.compile(r"[1-9][0-9]*\Z")
-CHECKS = {"payload", "provenance", "sbom", "cross_host"}
+LEGACY_REPORT = "marty.product-artifact-verification/v1"
+LINUX_REPORT = "marty.product-artifact-verification/v2"
+REPORT_CHECKS = {
+    LEGACY_REPORT: {"payload", "provenance", "sbom", "cross_host"},
+    LINUX_REPORT: {"payload", "provenance", "sbom", "linux_amd64"},
+}
 
 
 def require(condition: bool, message: str) -> None:
@@ -121,7 +126,8 @@ def bind_report(
     candidate = candidate_identity(package, file_digest(package_path), file_digest(archive_path),
                                    producer_repository=producer_repository)
     require(set(report) == {"schema", "candidate", "verification", "checks", "result"}, "verification report fields changed")
-    require(report["schema"] == "marty.product-artifact-verification/v1", "verification report schema changed")
+    schema = report["schema"]
+    require(isinstance(schema, str) and schema in REPORT_CHECKS, "verification report schema changed")
     require(report["candidate"] == candidate, "verification report does not cover the exact candidate")
     verification = report["verification"]
     require(isinstance(verification, dict) and set(verification) == {"repository", "workflow", "run_id", "run_attempt", "conclusion"}, "verification run fields changed")
@@ -130,7 +136,9 @@ def bind_report(
     require(all(isinstance(verification[key], str) and RUN_ID.fullmatch(verification[key]) for key in ("run_id", "run_attempt")), "verification run identity is invalid")
     require(verification["conclusion"] == "success", "verification workflow did not pass")
     checks = report["checks"]
-    require(isinstance(checks, dict) and set(checks) == CHECKS and all(value == "pass" for value in checks.values()), "required independent verification checks did not all pass")
+    required_checks = REPORT_CHECKS[schema]
+    require(isinstance(checks, dict) and set(checks) == required_checks
+            and all(value == "pass" for value in checks.values()), "required independent verification checks did not all pass")
     require(report["result"] == "pass", "independent verification did not pass")
     return {
         "schema": "marty.product-evidence-intake/v1",
@@ -138,7 +146,7 @@ def bind_report(
         "candidate": candidate,
         "verification": verification,
         "verification_report_sha256": report_digest,
-        "required_checks": sorted(CHECKS),
+        "required_checks": sorted(required_checks),
     }
 
 

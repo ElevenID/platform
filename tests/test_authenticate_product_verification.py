@@ -135,6 +135,36 @@ def test_signed_subject_rejects_different_verifier_invocation(tmp_path, reposito
                 MODULE.signed_subject(path, run(), verifier_repository=repository)
 
 
+def test_linux_report_requires_matching_platform_and_signed_detail():
+    artifact = {"id": 53, "digest": "sha256:" + "a" * 64}
+    payload = {"result": "pass", "file_count": 5}
+    body = (json.dumps(payload, sort_keys=True, indent=2) + "\n").encode()
+    detail = {
+        "schema": "marty.product-artifact-verification-detail/v2",
+        "producer_artifact_id": "53",
+        "producer_artifact_digest": artifact["digest"],
+        "platform": "linux/amd64",
+        "payload": payload,
+        "payload_report_sha256": "sha256:" + MODULE.hashlib.sha256(body).hexdigest(),
+    }
+    MODULE.verify_report_detail(MODULE.LINUX_REPORT, detail, artifact)
+    for key, wrong in (
+        ("schema", "marty.product-artifact-verification-detail/v1"),
+        ("platform", "linux/arm64"),
+        ("producer_artifact_id", "54"),
+        ("payload", {**payload, "file_count": 6}),
+    ):
+        with pytest.raises(ValueError):
+            MODULE.verify_report_detail(MODULE.LINUX_REPORT, {**detail, key: wrong}, artifact)
+    MODULE.verify_report_detail(MODULE.LEGACY_REPORT, {
+        "schema": "marty.product-artifact-verification-detail/v1",
+        "producer_artifact_id": "53",
+        "producer_artifact_digest": artifact["digest"],
+    }, artifact)
+    with pytest.raises(ValueError):
+        MODULE.verify_report_detail(MODULE.LEGACY_REPORT, detail, artifact)
+
+
 def test_archive_manifest_read_does_not_extract_other_entries(tmp_path):
     archive = tmp_path / "candidate.tar.gz"
     with tarfile.open(archive, "w:gz") as target:
