@@ -297,11 +297,13 @@ def qualify(args: argparse.Namespace) -> str:
                     [*cargo, "test", *build_options, "--lib", "--no-run", "--message-format=json"],
                     cwd=ROOT, env=env, stdout=records, check=True,
                 )
-            subprocess.run(
-                ["bash", str(ROOT / "scripts/ci/qualify-installer-recovery-fixtures.sh"),
-                 str(recovery_build), str(target)],
-                cwd=ROOT, env={**env, "RUNNER_TEMP": scratch}, check=True,
-            )
+            recovery_command = [
+                "bash", str(ROOT / "scripts/ci/qualify-installer-recovery-fixtures.sh"),
+                str(recovery_build), str(target),
+            ]
+            if args.ownership_transfer:
+                recovery_command.append("--ownership-transfer")
+            subprocess.run(recovery_command, cwd=ROOT, env={**env, "RUNNER_TEMP": scratch}, check=True)
             subprocess.run([*cargo, "test", *build_options, "--test", "frozen_cli"], cwd=ROOT, env=env, check=True)
             subprocess.run([*cargo, "test", *build_options, "--lib", "installer_verify::"],
                            cwd=ROOT, env=env, check=True)
@@ -335,6 +337,8 @@ def main() -> None:
     lanes = parser.add_mutually_exclusive_group()
     lanes.add_argument("--amd64-tests", action="store_true", help="run the native amd64 fixture suites")
     lanes.add_argument("--arm64-smoke", action="store_true", help="qualify an unreleased static native arm64 binary")
+    parser.add_argument("--ownership-transfer", action="store_true",
+                        help="qualify the root-only synthetic transfer in a Docker container")
     parser.add_argument("--release-dir", type=Path, help="prepare a new directory of unsigned release subjects")
     parser.add_argument("--arm64-release-member", action="store_true",
                         help="prepare just the native arm64 member and verified product receipt")
@@ -360,6 +364,8 @@ def main() -> None:
         parser.error("the amd64 fixture suite requires its pinned signed nightly")
     if args.amd64_tests != (args.test_packager_source_dir is not None):
         parser.error("the amd64 fixture suite requires its pinned packager source subset")
+    if args.ownership_transfer and not args.amd64_tests:
+        parser.error("ownership transfer qualification requires the amd64 product fixture lane")
     if args.amd64_tests and args.release_dir is not None:
         parser.error("release preparation and amd64 tests require separate invocations")
     release = (args.release_dir, args.platform_source_sha, args.platform_tag,
