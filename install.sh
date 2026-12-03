@@ -8,8 +8,8 @@ main() (
     fail() { printf 'Marty installer: %s\n' "$*" >&2; exit 1; }
     usage() {
         printf '%s\n' \
-            'Usage: install.sh [--check-host | --check-compatibility] [--channel nightly|stable | --version TAG | --candidate-test NIGHTLY_TAG | --platform-release TAG] [--candidate-repository OWNER/REPO] [--install-dir PATH] [--foundation-file PATH | --external-oidc-file PATH] [--external-postgres-file PATH] [--hosting-file PATH] [--settings-file PATH] [--feature-profile-file PATH] [--acme-staging-roots PATH] [--yes]' \
-            'Supported host: Linux amd64, a regular non-root user, no-new-privileges, and an already-running rootless Docker daemon.' \
+            'Usage: install.sh [--check-host | --check-compatibility] [--channel nightly|stable | --version TAG | --candidate-test NIGHTLY_TAG | --platform-release TAG] [--candidate-repository OWNER/REPO] [--install-dir PATH | --export-platform-operator SHA256] [--foundation-file PATH | --external-oidc-file PATH] [--external-postgres-file PATH] [--hosting-file PATH] [--settings-file PATH] [--feature-profile-file PATH] [--acme-staging-roots PATH] [--yes]' \
+            'Supported host: Linux amd64, a regular non-root user, and no-new-privileges. Installation and host checks require an already-running rootless Docker daemon.' \
             'Run a downloaded copy with: /usr/bin/setpriv --no-new-privs -- sh /absolute/install.sh [options]' \
             '--check-host checks bootstrap tools, platform, process privileges, and rootless Docker connectivity, then exits without downloads or installation.' \
             'It creates and removes a private temporary Docker configuration. It does not check Compose, resources, images, release availability, or installation readiness.' \
@@ -17,6 +17,8 @@ main() (
             'Compatibility checking cannot be combined with --check-host, --yes, or installation input paths; it does not check resources, payloads, images, or application readiness.' \
             '--candidate-test requires an exact published nightly tag and grants no Ready status; --channel and --version require signed installer admission.' \
             '--platform-release TAG selects an exact stable platform operator and its signed application pairing for managed rootless installation.' \
+            '--export-platform-operator SHA256 writes the authenticated Linux amd64 executable to stdout. Use it with --platform-release TAG for an approved independent operator and application pair.' \
+            'Redirect the output into private storage. Export verifies the exact requested digest and requires no Docker connection.' \
             '--candidate-repository requires the exact nightly inventory to use the specified application signer. By default, either approved signer for the retained repository is accepted.' \
             'Managed OpenBao is the default; --foundation-file is optional. Host setup is separate: the installer does not use sudo or install OS packages.' \
             '--external-oidc-file selects external login with managed OpenBao using a private JSON file at an absolute path; it cannot be combined with --foundation-file or host/compatibility checks. See docs/installer-external-oidc.md.' \
@@ -62,7 +64,13 @@ main() (
     }
     # Host-specific behavior stays behind the selected platform adapter.
     linux_required_tools() {
-        for tool in curl sha256sum mktemp tar gzip chmod rm wc cut grep docker mkdir env id; do
+        set -- curl sha256sum mktemp tar gzip chmod rm wc cut grep mkdir env
+        if [ -n "$export_operator_sha" ]; then
+            set -- "$@" cat
+        else
+            set -- "$@" docker id
+        fi
+        for tool do
             command -v "$tool" >/dev/null 2>&1 || fail "Required tool is missing: $tool; install trusted host prerequisites before retrying"
         done
     }
@@ -128,6 +136,7 @@ main() (
     channel=nightly
     version=
     platform_version=
+    export_operator_sha=
     selection=
     destination=
     foundation_file=
@@ -150,7 +159,7 @@ main() (
             --yes) yes=true; shift ;;
             --check-host) check_host=true; shift ;;
             --check-compatibility) [ "$check_compatibility" = false ] || fail 'Repeated compatibility check'; check_compatibility=true; shift ;;
-            --channel|--version|--candidate-test|--candidate-repository|--platform-release|--install-dir|--foundation-file|--external-oidc-file|--external-postgres-file|--hosting-file|--settings-file|--feature-profile-file|--acme-staging-roots)
+            --channel|--version|--candidate-test|--candidate-repository|--platform-release|--export-platform-operator|--install-dir|--foundation-file|--external-oidc-file|--external-postgres-file|--hosting-file|--settings-file|--feature-profile-file|--acme-staging-roots)
                 [ "$#" -ge 2 ] && [ -n "$2" ] || fail "Missing value for $1"
                 case "$2" in --*) fail "Missing value for $1" ;; esac
                 case "$1" in
@@ -158,6 +167,7 @@ main() (
                     --version) [ -z "$selection" ] || fail 'Choose one release selector'; version=$2; selection=version ;;
                     --candidate-test) [ -z "$selection" ] || fail 'Choose one release selector'; version=$2; selection=candidate; candidate_test=true ;;
                     --platform-release) [ -z "$selection" ] || fail 'Choose one release selector'; platform_version=$2; selection=platform ;;
+                    --export-platform-operator) [ -z "$export_operator_sha" ] || fail 'Repeated platform operator export'; export_operator_sha=$2 ;;
                     --candidate-repository) [ -z "$candidate_repository" ] || fail 'Repeated candidate repository'; candidate_repository=$2 ;;
                     --install-dir) [ -z "$destination" ] || fail 'Repeated installation directory'; destination=$2 ;;
                     --foundation-file) [ -z "$foundation_file" ] || fail 'Repeated foundation input'; foundation_file=$2 ;;
@@ -188,6 +198,15 @@ main() (
         [ -z "$foundation_file$external_oidc_file$external_postgres_file$hosting_file$settings_file$feature_profile_file$acme_staging_roots" ] ||
             fail 'Platform release selection currently supports the managed rootless defaults'
         case "$destination" in ''|/*) ;; *) fail 'Platform installation directory must be absolute' ;; esac
+    fi
+    if [ -n "$export_operator_sha" ]; then
+        [ "$selection" = platform ] && [ "$check_host" = false ] && [ "$check_compatibility" = false ] &&
+            [ "$yes" = false ] && [ -z "$destination" ] ||
+            fail 'Operator export requires --platform-release and cannot be combined with installation or host checks'
+        case "$export_operator_sha" in
+            *[!0-9a-f]*) fail 'Operator export requires an exact lowercase SHA-256 digest' ;;
+        esac
+        [ "${#export_operator_sha}" -eq 64 ] || fail 'Operator export requires an exact lowercase SHA-256 digest'
     fi
     case "$external_oidc_file" in ''|/*) ;; *) fail 'External OIDC input path must be absolute' ;; esac
     case "$external_postgres_file" in ''|/*) ;; *) fail 'External PostgreSQL input path must be absolute' ;; esac
@@ -234,8 +253,10 @@ main() (
     create_stage
     # The first Docker observation must not read ambient context or plugin
     # configuration. The operator uses its own isolated configuration too.
-    export DOCKER_CONFIG="$stage/config"
-    "$preflight"
+    if [ -z "$export_operator_sha" ]; then
+        export DOCKER_CONFIG="$stage/config"
+        "$preflight"
+    fi
     if [ "$check_host" = true ]; then
         printf '%s\n' \
             "Marty bootstrap host checks passed: Linux amd64, non-root UID $uid, no-new-privileges, zero effective/permitted/ambient capabilities, and rootless Docker connectivity." \
@@ -350,6 +371,13 @@ main() (
         fetch "$1" "$2" "$3"
         fetch "$1.sigstore.json" "$2.sigstore.json" 1048576
         fetch "$1.provenance.jsonl" "$2.provenance.jsonl" 1048576
+    }
+    export_platform_operator() {
+        [ "$product_admission_schema" = elevenid.operator-product-admission/v1 ] ||
+            fail 'Operator export requires an independently admitted Platform and application pair'
+        [ "$operator_sha" = "$export_operator_sha" ] ||
+            fail 'Authenticated Platform operator differs from the requested export digest'
+        cat -- "$stage/marty-deploy"
     }
     select_platform_release() {
         platform_repo=ElevenID/platform
@@ -478,9 +506,15 @@ main() (
         [ "$("$stage/marty-deploy" --build-identity)" = "$platform_source:$platform_version" ] || fail 'Platform operator build identity differs'
     }
     if [ -n "$platform_version" ]; then
-        command -v cp >/dev/null 2>&1 && command -v rmdir >/dev/null 2>&1 ||
-            fail 'Platform selection requires cp and rmdir'
+        command -v cp >/dev/null 2>&1 || fail 'Platform selection requires cp'
+        if [ -z "$export_operator_sha" ]; then
+            command -v rmdir >/dev/null 2>&1 || fail 'Platform installation requires rmdir'
+        fi
         select_platform_release
+        if [ -n "$export_operator_sha" ]; then
+            export_platform_operator
+            return
+        fi
         set -- "$stage" "$stage" "$gh" "$platform_source" "$platform_version" "$platform_run" "$platform_attempt" \
             "$inputs_sha" "$product_inventory" "$product_admission" "$promotion"
         if [ "$check_compatibility" = true ]; then

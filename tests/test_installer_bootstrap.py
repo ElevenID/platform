@@ -57,6 +57,7 @@ def test_help_does_not_require_docker_or_downloads(monkeypatch):
     assert "--check-compatibility" in result.stdout
     assert "downloads and authenticates the selected operator" in result.stdout
     assert "--candidate-repository OWNER/REPO" in result.stdout
+    assert "--export-platform-operator SHA256" in result.stdout
 
 
 @pytest.mark.parametrize("args,reason", [
@@ -75,6 +76,15 @@ def test_help_does_not_require_docker_or_downloads(monkeypatch):
      "Repeated candidate repository"),
     (["--candidate-test", "v1.2.3-nightly.20261027.42", "--version", "v1.2.3"], "Choose one"),
     (["--platform-release", "v1.2.3", "--version", "v1.2.3"], "Choose one"),
+    (["--export-platform-operator", "a" * 64], "requires --platform-release"),
+    (["--platform-release", "v1.2.3", "--export-platform-operator", "B" * 64], "exact lowercase SHA-256"),
+    (["--platform-release", "v1.2.3", "--export-platform-operator", "a" * 63], "exact lowercase SHA-256"),
+    (["--platform-release", "v1.2.3", "--export-platform-operator", "a" * 64, "--check-host"],
+     "cannot be combined"),
+    (["--platform-release", "v1.2.3", "--export-platform-operator", "a" * 64, "--check-compatibility"],
+     "cannot be combined"),
+    (["--platform-release", "v1.2.3", "--export-platform-operator", "a" * 64, "--install-dir", "/private"],
+     "cannot be combined"),
     (["--platform-release", "v1.2.3\nother"], "exact stable release tag"),
     (["--platform-release", "v01.2.3"], "exact stable release tag"),
     (["--platform-release", "v1.2.3", "--settings-file", "/private/input"], "managed rootless defaults"),
@@ -297,6 +307,8 @@ curl() {{ printf '%s' {shlex.quote(status)}; return 22; }}
     (["--candidate-test", "v1.2.3-nightly.20261103.42", "--candidate-repository", "ElevenID/application"],
      "Required public release asset is unavailable"),
     (["--candidate-test", "v1.2.3-nightly.20261103.42", "--check-compatibility"], "Required public release asset is unavailable"),
+    (["--platform-release", "v1.2.3", "--export-platform-operator", "a" * 64],
+     "Required public release asset is unavailable"),
 ])
 def test_missing_metadata_does_not_download_large_verifiers_or_dispatch(args, reason):
     # Synthetic transport/digest observations exercise actual shell routing;
@@ -305,6 +317,7 @@ def test_missing_metadata_does_not_download_large_verifiers_or_dispatch(args, re
 uname() { case "$1" in -s) printf 'Linux\\n';; -m) printf 'x86_64\\n';; esac; }
 id() { printf '1000\\n'; }
 docker() {
+    printf 'DOCKER_PROBE\\n' >&2
     case "${3:-}" in
         *SecurityOptions*) printf 'name=rootless\\n';;
         *ID*) printf 'synthetic-engine\\n';;
@@ -334,7 +347,7 @@ curl() {
         https://api.github.com/repositories/1140864197)
             printf '{}' > "$output"
             printf 200;;
-        https://api.github.com/repositories/1140864197/contents/*.json\\?ref=installer-channel|https://github.com/ElevenID/marty-ui/releases/download/*|https://github.com/ElevenID/application/releases/download/*)
+        https://api.github.com/repositories/1140864197/contents/*.json\\?ref=installer-channel|https://github.com/ElevenID/marty-ui/releases/download/*|https://github.com/ElevenID/application/releases/download/*|https://github.com/ElevenID/platform/releases/download/*)
             printf 404; return 22;;
         *) printf 'UNEXPECTED_VERIFIER_DOWNLOAD\\n' >&2; return 91;;
     esac
@@ -344,12 +357,17 @@ curl() {
     assert result.returncode != 0
     assert reason in result.stderr
     requests = [line for line in result.stderr.splitlines() if line.startswith("FETCH:")]
-    assert len(requests) == (3 if args else 2)
-    if args:
+    assert len(requests) == (2 if not args or "--platform-release" in args else 3)
+    if args and "--platform-release" not in args:
         assert requests[1] == "FETCH:https://api.github.com/repositories/1140864197"
     if "--candidate-repository" in args:
         assert requests[2] == ("FETCH:https://github.com/ElevenID/application/releases/download/"
                                "v1.2.3-nightly.20261103.42/installer-inventory.json")
+    if "--export-platform-operator" in args:
+        assert requests[1] == ("FETCH:https://github.com/ElevenID/platform/releases/download/"
+                               "installer-admission-v1.2.3/platform-installer-admission.json")
+        assert "DOCKER_PROBE" not in result.stderr
+        assert result.stdout == ""
     assert "UNEXPECTED_VERIFIER_DOWNLOAD" not in result.stderr
     assert "/sigstore/cosign/" not in result.stderr
     assert "/cli/cli/" not in result.stderr
@@ -614,6 +632,8 @@ def test_actual_bootstrap_certificate_policy_rejects_mismatch(field, value, repo
     ("application", 1, "wrong-admission-schema", "Application admission does not match"),
     ("application", 1, "wrong-platform-digest", "Application admission does not match"),
     ("application", 1, "missing-platform-digest", "Application admission does not match"),
+    ("application", 1, "wrong-report-attempt", "does not match the application installed report"),
+    ("application", 1, "missing-report-reference", "does not match the application installed report"),
     ("marty-ui", 2, None, None),
     ("marty-ui", 2, "renamed-route", None),
     ("application", 2, None, None),
@@ -778,6 +798,24 @@ verify() {{ printf '%s %s %s %s %s\\n' "${{1##*/}}" "$2" "$3" "$4" "$5:$6"; }}
     assert result.stdout.splitlines() == expected
     assert (stage / operator).stat().st_mode & 0o777 == 0o600
     assert (stage / "marty-deploy").stat().st_mode & 0o777 == 0o700
+
+    if change is None:
+        exporter = "    export_platform_operator() {" + source.split("    export_platform_operator() {", 1)[1].split(
+            "    select_platform_release() {", 1
+        )[0]
+        select = setup + run_field + selector + exporter + "select_platform_release >&2\n"
+        exported = run(source=select + f"export_operator_sha={operator_sha}\nexport_platform_operator\n")
+        if independent:
+            assert exported.returncode == 0, exported.stderr
+            assert exported.stdout.encode() == operator_bytes
+            mismatch = run(source=select + f"export_operator_sha={'f' * 64}\nexport_platform_operator\n")
+            assert mismatch.returncode != 0
+            assert "differs from the requested export digest" in mismatch.stderr
+            assert mismatch.stdout == ""
+        else:
+            assert exported.returncode != 0
+            assert "independently admitted" in exported.stderr
+            assert exported.stdout == ""
 
 
 @pytest.mark.parametrize("repository", ["ElevenID/marty-ui", "ElevenID/application"])
