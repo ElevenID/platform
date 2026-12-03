@@ -1,7 +1,6 @@
 //! Scoped, keyless Raft export. No root or unseal material is read.
 use crate::operator::{Result, REFUSAL};
 use crate::operator_files::private_directory;
-use chrono::Utc;
 use marty_openbao_http::OpenBaoHttp;
 use reqwest::StatusCode;
 use serde_json::json;
@@ -12,6 +11,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+use time::{macros::format_description, OffsetDateTime};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
 /// Keep export authority tied to an explicit local HTTPS port.
@@ -94,7 +94,11 @@ pub async fn export(
     }
     let archive = output.join(format!(
         "openbao-raft-{}-{}.zip",
-        Utc::now().format("%Y%m%d-%H%M%S"),
+        OffsetDateTime::now_utc()
+            .format(format_description!(
+                "[year][month][day]-[hour][minute][second]"
+            ))
+            .map_err(|_| REFUSAL)?,
         &uuid::Uuid::new_v4().simple().to_string()[..8]
     ));
     let mut partial = tempfile::Builder::new()
@@ -135,7 +139,12 @@ pub async fn export(
                 SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
             )
             .map_err(|_| REFUSAL)?;
-        let manifest = json!({"created_at":Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+        let created_at = OffsetDateTime::now_utc()
+            .format(format_description!(
+                "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:6]Z"
+            ))
+            .map_err(|_| REFUSAL)?;
+        let manifest = json!({"created_at":created_at,
             "format":"marty-openbao-raft-snapshot-v2", "snapshot_sha256":format!("{:x}",digest.finalize()),
             "warning":"Contains all OpenBao Raft key custody state; hold unseal material separately."});
         serde_json::to_writer_pretty(&mut bundle, &manifest).map_err(|_| REFUSAL)?;

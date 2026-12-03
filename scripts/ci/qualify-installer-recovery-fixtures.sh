@@ -2,7 +2,7 @@
 # Permission-sensitive component fixtures. These exercise retained state and
 # synthetic native receipts; they do not qualify a Docker daemon, CA or host.
 set -euo pipefail
-[[ $# == 2 && -f "$1" && ! -L "$1" && -d "$2" ]]
+[[ ($# == 2 || ($# == 3 && "$3" == --ownership-transfer)) && -f "$1" && ! -L "$1" && -d "$2" ]]
 [[ "$(uname -s)" == Linux && "$(id -u)" != 0 && "$(id -g)" != 0 ]]
 [[ -x /usr/bin/setpriv && -d "${RUNNER_TEMP:?RUNNER_TEMP is required}" ]]
 installer_artifacts="$1"
@@ -92,7 +92,8 @@ set -e
 
 # Libtest exits zero for unknown filters. Every named case must actually pass,
 # and the one summary must account for the entire nonignored execution set.
-python3 - "$installer_log" "${installer_cases[@]}" <<'PY'
+verify_fixture_result() {
+  python3 - "$@" <<'PY'
 import re
 from pathlib import Path
 import sys
@@ -107,3 +108,22 @@ pattern = (rf"test result: ok\. {len(cases)} passed; 0 failed; 0 ignored; 0 meas
 if len(outcomes) != len(cases) or len(summaries) != 1 or not re.fullmatch(pattern, summaries[0]):
     raise SystemExit("Installer recovery fixture selection was empty, incomplete or unexpected")
 PY
+}
+
+verify_fixture_result "$installer_log" "${installer_cases[@]}"
+if [[ $# == 3 ]]; then
+  # The build runs unprivileged. Only the named synthetic fixture runs as
+  # root inside the container, with no network and only the test binary mounted.
+  ownership_case=installer_renewal_bootstrap::tests::root_transfer_enforces_real_recipient_and_other_user_access
+  docker run --rm --pull missing --platform linux/amd64 \
+    --name "$(basename "$installer_gate_dir")" \
+    --network none --read-only --security-opt no-new-privileges \
+    --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER \
+    --cap-add SETGID --cap-add SETUID --user 0:0 \
+    --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777,size=16m \
+    --mount "type=bind,src=$installer_test_binary,dst=/ownership-fixture,readonly" \
+    --entrypoint /ownership-fixture \
+    docker.io/library/python:3.12-slim-trixie@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217 \
+    "$ownership_case" --ignored --exact --test-threads=1 --color never | tee "$installer_gate_dir/ownership-transfer.log"
+  verify_fixture_result "$installer_gate_dir/ownership-transfer.log" "$ownership_case"
+fi

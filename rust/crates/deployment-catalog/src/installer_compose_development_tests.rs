@@ -561,7 +561,11 @@ fn copy_bundle(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
-fn development_bundle(installation: &Path, authenticated: &Path) -> Result<(PathBuf, Value)> {
+fn development_bundle(
+    installation: &Path,
+    authenticated: &Path,
+    layers: &Path,
+) -> Result<(PathBuf, Value)> {
     let outer = installation.join("development-package");
     fs::create_dir(&outer).map_err(|_| "development package parent must be new")?;
     fs::set_permissions(&outer, fs::Permissions::from_mode(0o700))
@@ -584,7 +588,8 @@ fn development_bundle(installation: &Path, authenticated: &Path) -> Result<(Path
         .collect::<Result<_>>()?;
     let mut records = Vec::new();
     for name in LAYERS {
-        let bytes = crate::product_test_fixture::bytes(name);
+        let bytes = fs::read(layers.join(name))
+            .map_err(|_| format!("development fixture layer unavailable: {name}"))?;
         need(
             marker["files"].get(name).is_none(),
             "published fixture unexpectedly already includes development layer",
@@ -676,7 +681,10 @@ fn local_development_layers_preserve_authenticated_original_and_refuse_replaceme
         &original_marker,
         0o644,
     )?;
-    let (developed, record) = development_bundle(&installation, &authenticated)?;
+    let layers = std::env::var_os("MARTY_OPERATOR_TEST_SIGNED_DEVELOPMENT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(crate::product_test_fixture::root);
+    let (developed, record) = development_bundle(&installation, &authenticated, &layers)?;
     need(
         fs::read(authenticated.join(".marty-selfhost-bundle.json"))
             .map_err(|_| "original marker missing")?
@@ -714,7 +722,8 @@ fn local_development_layers_preserve_authenticated_original_and_refuse_replaceme
         "development overlay added an unexpected file",
     )?;
     for name in LAYERS {
-        let bytes = crate::product_test_fixture::bytes(name);
+        let bytes = fs::read(layers.join(name))
+            .map_err(|_| format!("development fixture layer unavailable: {name}"))?;
         need(
             fs::read(developed.join(name)).map_err(|_| "development layer missing")? == bytes
                 && marker["files"][name] == release::sha256(&bytes),
@@ -724,7 +733,7 @@ fn local_development_layers_preserve_authenticated_original_and_refuse_replaceme
     let another = directory.path().join("another-installation");
     fs::create_dir(&another).map_err(|_| "second fixture installation unavailable")?;
     need(
-        development_bundle(&another, &developed).is_err(),
+        development_bundle(&another, &developed, &layers).is_err(),
         "development overlay replaced already inventoried layers",
     )
 }
@@ -918,7 +927,8 @@ fn actual_pinned_marty_components_with_unsigned_compose_layers() -> Result<()> {
             "authenticated-fixture-bundle-validation.json",
             &serde_json::to_vec(&original_report).map_err(|_| "fixture report encoding failed")?,
         )?;
-        let (bundle, development) = development_bundle(&installation, &authenticated)?;
+        let (bundle, development) =
+            development_bundle(&installation, &authenticated, &crate::product_test_fixture::root())?;
         let report = installer_bundle::validate_bundle(&bundle, &inventory, &lock)?;
         state.write_evidence("development-package.json", &encoded(&development)?)?;
         state.write_evidence(
