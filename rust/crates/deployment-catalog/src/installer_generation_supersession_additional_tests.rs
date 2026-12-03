@@ -17,8 +17,13 @@ fn retained_baseline_allows_infrastructure_reboot_without_restarting_consumers()
     }
     require_baseline_status(resources, &rows, &fixture.baseline.stopped_services).unwrap();
     let original = rows.clone();
-    rows.iter_mut().find(|row| row["Service"] == "api").unwrap()["State"] = json!("running");
-    assert!(require_baseline_status(resources, &rows, &fixture.baseline.stopped_services).is_err());
+    for state in ["running", "restarting"] {
+        rows.iter_mut().find(|row| row["Service"] == "api").unwrap()["State"] = json!(state);
+        require_baseline_status(resources, &rows, &BTreeSet::new()).unwrap();
+        assert!(
+            require_baseline_status(resources, &rows, &fixture.baseline.stopped_services).is_err()
+        );
+    }
     let mut rows = original;
     rows.iter_mut()
         .find(|row| row["Service"] == "openbao")
