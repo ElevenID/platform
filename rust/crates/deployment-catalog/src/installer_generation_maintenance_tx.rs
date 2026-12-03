@@ -31,8 +31,8 @@ pub(crate) use feature_renewal::{
 };
 pub(crate) use supersession::GenerationRecoveryBaseline;
 pub(crate) use supersession::{
-    completed_predecessor, expired_feature_retired, observe_pending_expired_joint,
-    require_attempt_incoming, unused_predecessor,
+    checkpoint_stop_expired_joint, completed_predecessor, expired_feature_retired,
+    observe_pending_expired_joint, require_attempt_incoming, unused_predecessor,
 };
 
 #[derive(Clone, Serialize, Deserialize)]

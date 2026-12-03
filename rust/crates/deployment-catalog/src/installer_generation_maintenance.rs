@@ -284,8 +284,8 @@ pub(crate) fn require_producer_journal_at(
     )
 }
 pub(crate) use tx::{
-    completed_predecessor, expired_feature_retired, observe_pending_expired_joint,
-    require_attempt_incoming, unused_predecessor,
+    checkpoint_stop_expired_joint, completed_predecessor, expired_feature_retired,
+    observe_pending_expired_joint, require_attempt_incoming, unused_predecessor,
 };
 
 fn selected(installation: &Path) -> Result<Option<Selected>> {
