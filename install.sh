@@ -359,16 +359,27 @@ main() (
         [ "$(digest "$operator_inventory")" = "$operator_inventory_sha" ] ||
             fail 'Platform inventory differs from its admission'
         "$jq" -e --arg tag "$platform_version" --arg asset "$operator_asset" '
-            .schema == "elevenid.platform-operator-inventory/v1" and .repository == "ElevenID/platform"
-            and .platform == "linux/amd64" and .release_tag == $tag and .operator.name == $asset
-            and (.operator.size | type == "number" and . > 0 and . <= 536870912 and floor == .)
-            and (.operator.sha256 | test("^[0-9a-f]{64}$"))
+            def valid_operator($name):
+                keys == ["name", "sha256", "size"] and .name == $name
+                and (.size | type == "number" and . > 0 and . <= 536870912 and floor == .)
+                and (.sha256 | test("^[0-9a-f]{64}$"));
+            .repository == "ElevenID/platform" and .release_tag == $tag
             and (.product_inputs_sha256 | test("^[0-9a-f]{64}$"))
+            and (if .schema == "elevenid.platform-operator-inventory/v1" then
+                .platform == "linux/amd64" and (.operator | valid_operator($asset))
+            elif .schema == "elevenid.platform-operator-inventory/v2" then
+                keys == ["build_run_attempt", "build_run_id", "operators", "product_inputs_sha256",
+                         "release_tag", "repository", "schema", "source_sha"]
+                and (.operators | keys == ["linux/amd64", "linux/arm64"])
+                and (.operators["linux/amd64"] | valid_operator($asset))
+                and (.operators["linux/arm64"] | valid_operator("marty-deploy-linux-arm64"))
+            else false end)
         ' "$operator_inventory" >/dev/null || fail 'Invalid selected platform operator inventory'
         platform_source=$("$jq" -er '.source_sha | select(test("^[0-9a-f]{40}$"))' "$operator_inventory")
         platform_run=$(run_field "$operator_inventory" build_run_id)
         platform_attempt=$(run_field "$operator_inventory" build_run_attempt)
         verify "$operator_inventory" operator-release.yml "$platform_source" "$platform_run" "$platform_attempt" "$platform_repo"
+        operator_schema=$("$jq" -er '.schema' "$operator_inventory")
 
         inputs_sha=$("$jq" -er '.product_inputs_sha256' "$operator_inventory")
         fetch "$platform_base/$platform_version/operator-product-inputs.json" "$product_inputs" 65536
@@ -419,11 +430,24 @@ main() (
         verify "$product_inventory" cd.yml "$product_source" "$product_run" "$product_attempt" "$product_repo"
 
         signed_download "$platform_base/$platform_version/$operator_asset" "$stage/$operator_asset" 536870912
-        operator_sha=$("$jq" -er '.operator.sha256' "$operator_inventory")
+        operator_record=$("$jq" -cer 'if .schema == "elevenid.platform-operator-inventory/v1"
+                              then .operator else .operators["linux/amd64"] end' "$operator_inventory")
+        operator_sha=$(printf '%s\n' "$operator_record" | "$jq" -er '.sha256')
+        operator_size=$(printf '%s\n' "$operator_record" | "$jq" -er '.size')
         [ "$(digest "$stage/$operator_asset")" = "$operator_sha" ] &&
-            [ "$(wc -c < "$stage/$operator_asset")" = "$("$jq" -er '.operator.size' "$operator_inventory")" ] ||
+            [ "$(wc -c < "$stage/$operator_asset")" = "$operator_size" ] ||
             fail 'Platform operator differs from its admitted inventory'
         verify "$stage/$operator_asset" operator-release.yml "$platform_source" "$platform_run" "$platform_attempt" "$platform_repo"
+        if [ "$operator_schema" = elevenid.platform-operator-inventory/v2 ]; then
+            peer=marty-deploy-linux-arm64
+            signed_download "$platform_base/$platform_version/$peer" "$stage/$peer" 536870912
+            peer_sha=$("$jq" -er '.operators["linux/arm64"].sha256' "$operator_inventory")
+            peer_size=$("$jq" -er '.operators["linux/arm64"].size' "$operator_inventory")
+            [ "$(digest "$stage/$peer")" = "$peer_sha" ] &&
+                [ "$(wc -c < "$stage/$peer")" = "$peer_size" ] ||
+                fail 'Platform arm64 operator differs from its admitted inventory'
+            verify "$stage/$peer" operator-release.yml "$platform_source" "$platform_run" "$platform_attempt" "$platform_repo"
+        fi
         cp -- "$stage/$operator_asset" "$stage/marty-deploy"
         [ "$(digest "$stage/marty-deploy")" = "$operator_sha" ] || fail 'Executable copy differs from verified platform operator'
         chmod 700 "$stage/marty-deploy"
