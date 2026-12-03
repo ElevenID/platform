@@ -4,12 +4,43 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      fixture_repository:
+        description: Application producer repository at signing time
+        required: true
+        type: choice
+        options: [ElevenID/marty-ui, ElevenID/application]
+      fixture_source:
+        description: Exact Application source commit
+        required: true
+        type: string
+      fixture_run:
+        description: Application producer run ID
+        required: true
+        type: string
+      fixture_attempt:
+        description: Application producer run attempt
+        required: true
+        type: string
+      fixture_artifact:
+        description: Exact Actions artifact ID
+        required: true
+        type: string
+      fixture_artifact_sha256:
+        description: SHA-256 of the original Actions artifact ZIP
+        required: true
+        type: string
+      fixture_archive_sha256:
+        description: SHA-256 of the attested inner fixture ZIP
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: platform-${{ github.workflow }}-${{ github.ref }}
+  group: platform-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && format('replay-{0}', github.run_id) || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -38,12 +69,24 @@ jobs:
 
   rust-contracts:
     name: Rust platform contracts
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Require protected fixture replay
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          PLATFORM_REPOSITORY_ID: ${{ github.repository_id }}
+          PLATFORM_REF_PROTECTED: ${{ github.ref_protected }}
+        run: |
+          set -euo pipefail
+          [[ "$PLATFORM_REPOSITORY_ID" == 1459541945 && "$GITHUB_REF" == refs/heads/main &&
+             "$PLATFORM_REF_PROTECTED" == true ]]
       - name: Identify editorial documentation changes
         id: scope
         shell: bash
@@ -151,7 +194,7 @@ jobs:
           trap - EXIT
 
       - name: Stage the pinned application product fixtures
-        if: steps.scope.outputs.native-unaffected != 'true'
+        if: steps.scope.outputs.native-unaffected != 'true' && github.event_name != 'workflow_dispatch'
         env:
           PRODUCT_DOWNLOAD_REPOSITORY: ${{ steps.product-source.outputs.repository }}
         run: |
@@ -159,6 +202,26 @@ jobs:
           scratch=${MARTY_OPERATOR_QUALIFICATION_SCRATCH:?}
           python3 scripts/ci/stage-application-fixtures.py --repository "$PRODUCT_DOWNLOAD_REPOSITORY" \
             --output "$scratch/product-inputs"
+      - name: Stage the attested Application packager fixture
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FIXTURE_REPOSITORY: ${{ inputs.fixture_repository }}
+          FIXTURE_SOURCE: ${{ inputs.fixture_source }}
+          FIXTURE_RUN: ${{ inputs.fixture_run }}
+          FIXTURE_ATTEMPT: ${{ inputs.fixture_attempt }}
+          FIXTURE_ARTIFACT: ${{ inputs.fixture_artifact }}
+          FIXTURE_ARTIFACT_SHA256: ${{ inputs.fixture_artifact_sha256 }}
+          FIXTURE_ARCHIVE_SHA256: ${{ inputs.fixture_archive_sha256 }}
+        run: |
+          set -euo pipefail
+          scratch=${MARTY_OPERATOR_QUALIFICATION_SCRATCH:?}
+          python3 scripts/acquire_application_packager_inputs.py \
+            --repository "$FIXTURE_REPOSITORY" --source "$FIXTURE_SOURCE" \
+            --run-id "$FIXTURE_RUN" --run-attempt "$FIXTURE_ATTEMPT" \
+            --artifact-id "$FIXTURE_ARTIFACT" --artifact-sha256 "$FIXTURE_ARTIFACT_SHA256" \
+            --archive-sha256 "$FIXTURE_ARCHIVE_SHA256" \
+            --gh "$scratch/gh_2.103.2_linux_amd64/bin/gh" --output "$scratch/product-inputs"
       - name: Compile native operator tests and run the CLI and verifier suites
         if: steps.scope.outputs.native-unaffected != 'true'
         env:
