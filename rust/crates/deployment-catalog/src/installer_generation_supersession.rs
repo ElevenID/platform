@@ -247,11 +247,12 @@ fn require_baseline_status(
                         .is_some_and(|value| value.completed_without_restart),
             )?;
         } else {
-            require(
-                ["created", "exited", "running"].contains(&row["State"].as_str().ok_or(REFUSED)?),
-            )?;
-            if stopped.contains(role) {
-                require(row["State"] != "running")?;
+            // A restart loop is observable on the same owned container, but
+            // cannot satisfy a recorded stop.
+            match row["State"].as_str().ok_or(REFUSED)? {
+                "created" | "exited" => {}
+                "running" | "restarting" if !stopped.contains(role) => {}
+                _ => return Err(REFUSED.into()),
             }
         }
     }
