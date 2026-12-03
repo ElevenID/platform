@@ -120,7 +120,8 @@ def main() -> None:
     for name in ("destination", "gh", "cosign"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--application-repository", choices=PRODUCT_REPOSITORIES, required=True)
-    parser.add_argument("--archive", type=Path)
+    parser.add_argument("--archive", type=Path,
+                        help="existing original Actions ZIP (staged defaults to authenticated download)")
     args = parser.parse_args()
     candidate = Candidate(args.tag, args.source, args.run, args.attempt, args.inputs_sha,
                           args.inventory_sha, inventory_version=args.inventory_version)
