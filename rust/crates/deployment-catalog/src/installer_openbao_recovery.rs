@@ -12,7 +12,6 @@ use crate::{
     installer_runtime::DockerRunner,
     installer_state::{LockedInspection, LockedMaintenance},
 };
-use chrono::{DateTime, SecondsFormat, Utc};
 use marty_selfhost_identity::origin::PublicOrigin;
 use rustls::pki_types::{CertificateDer, UnixTime};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -26,6 +25,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 type Result<T> = std::result::Result<T, String>;
 const REFUSED: &str = "OpenBao local TLS recovery evidence or authority differs; preserve the installation and retry only after restoring its retained binding";
@@ -64,14 +64,35 @@ fn now() -> Result<u64> {
         .map_err(|_| REFUSED.into())
 }
 fn timestamp(value: &str) -> Result<u64> {
-    let parsed = DateTime::parse_from_rfc3339(value).map_err(|_| REFUSED)?;
-    require(parsed.to_rfc3339_opts(SecondsFormat::Secs, true) == value && parsed.timestamp() >= 0)?;
-    Ok(parsed.timestamp() as u64)
+    let parsed = OffsetDateTime::parse(value, &Rfc3339).map_err(|_| REFUSED)?;
+    let epoch: u64 = parsed.unix_timestamp().try_into().map_err(|_| REFUSED)?;
+    let canonical = clock(epoch)?;
+    // The parser normalizes a valid leap second to the last instant of second 59.
+    // Preserve the original acceptance of its canonical :60Z representation.
+    let leap_second = value.len() == 20
+        && value.ends_with(":60Z")
+        && parsed.nanosecond() == 999_999_999
+        && canonical.ends_with(":59Z")
+        && value[..16] == canonical[..16];
+    require(canonical == value || leap_second)?;
+    Ok(epoch)
 }
 fn clock(value: u64) -> Result<String> {
-    DateTime::<Utc>::from_timestamp(value.try_into().map_err(|_| REFUSED)?, 0)
-        .map(|v| v.to_rfc3339_opts(SecondsFormat::Secs, true))
-        .ok_or_else(|| REFUSED.into())
+    OffsetDateTime::from_unix_timestamp(value.try_into().map_err(|_| REFUSED)?)
+        .map_err(|_| REFUSED)?
+        .format(&Rfc3339)
+        .map_err(|_| REFUSED.into())
+}
+
+#[cfg(test)]
+#[test]
+fn recovery_time_requires_canonical_utc_and_preserves_valid_leap_seconds() {
+    let before = timestamp("2016-12-31T23:59:59Z").unwrap();
+    assert_eq!(timestamp("2016-12-31T23:59:60Z").unwrap(), before);
+    assert_eq!(clock(before).unwrap(), "2016-12-31T23:59:59Z");
+    assert!(timestamp("2026-11-30T11:12:60Z").is_err());
+    assert!(timestamp("2026-11-30T11:12:13+00:00").is_err());
+    assert!(timestamp("2026-11-30T11:12:13.0Z").is_err());
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -8,9 +8,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use time::{format_description::well_known::Rfc3339, Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
@@ -364,11 +364,11 @@ fn validate_key_receipt(
             && intent["context"]["request_id"] == request_id.to_string()
             && receipt["expires_at"] == intent["expires_at"],
     )?;
-    let created = DateTime::parse_from_rfc3339(intent["created_at"].as_str().ok_or(REFUSED)?)
+    let created = OffsetDateTime::parse(intent["created_at"].as_str().ok_or(REFUSED)?, &Rfc3339)
         .map_err(|_| REFUSED)?;
-    let expires = DateTime::parse_from_rfc3339(intent["expires_at"].as_str().ok_or(REFUSED)?)
+    let expires = OffsetDateTime::parse(intent["expires_at"].as_str().ok_or(REFUSED)?, &Rfc3339)
         .map_err(|_| REFUSED)?;
-    require(expires.signed_duration_since(created) == chrono::Duration::minutes(15))?;
+    require(expires - created == Duration::minutes(15))?;
     Ok(key)
 }
 
@@ -431,7 +431,7 @@ pub(crate) fn run(
         REQUEST,
         &encode(&json!({
             "schema":"elevenid.installer-organization-bootstrap-request/v1",
-            "request_id":request_id, "created_at":Utc::now(),
+            "request_id":request_id, "created_at":OffsetDateTime::now_utc().format(&Rfc3339).map_err(|_| REFUSED)?,
             "installation_sha256":hash(&journal), "compose_session_sha256":hash(&original),
         }))?,
     )?;
