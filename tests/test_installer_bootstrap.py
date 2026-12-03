@@ -342,7 +342,10 @@ curl() {
     printf 'FETCH:%s\\n' "$url" >&2
     case "$url" in
         https://github.com/jqlang/jq/releases/download/jq-1.8.1/jq-linux-amd64)
-            printf '#!/bin/sh\\n[ "$1" = --version ]\\n' > "$output"
+            printf '#!/bin/sh\\nif [ "$1" != --version ]; then printf "ElevenID/application\\\\n"; fi\\n' > "$output"
+            printf 200;;
+        https://api.github.com/repositories/1140864197)
+            printf '{}' > "$output"
             printf 200;;
         https://api.github.com/repositories/1140864197/contents/*.json\\?ref=installer-channel|https://github.com/ElevenID/marty-ui/releases/download/*|https://github.com/ElevenID/application/releases/download/*|https://github.com/ElevenID/platform/releases/download/*)
             printf 404; return 22;;
@@ -354,9 +357,11 @@ curl() {
     assert result.returncode != 0
     assert reason in result.stderr
     requests = [line for line in result.stderr.splitlines() if line.startswith("FETCH:")]
-    assert len(requests) == 2
+    assert len(requests) == (2 if not args or "--platform-release" in args else 3)
+    if args and "--platform-release" not in args:
+        assert requests[1] == "FETCH:https://api.github.com/repositories/1140864197"
     if "--candidate-repository" in args:
-        assert requests[1] == ("FETCH:https://github.com/ElevenID/application/releases/download/"
+        assert requests[2] == ("FETCH:https://github.com/ElevenID/application/releases/download/"
                                "v1.2.3-nightly.20261103.42/installer-inventory.json")
     if "--export-platform-operator" in args:
         assert requests[1] == ("FETCH:https://github.com/ElevenID/platform/releases/download/"
@@ -628,7 +633,12 @@ def test_actual_bootstrap_certificate_policy_rejects_mismatch(field, value, repo
     ("application", 1, "wrong-platform-digest", "Application admission does not match"),
     ("application", 1, "missing-platform-digest", "Application admission does not match"),
     ("marty-ui", 2, None, None),
+    ("marty-ui", 2, "renamed-route", None),
     ("application", 2, None, None),
+    ("application", 2, "historical-route", "Retained application release route differs"),
+    ("application", 2, "wrong-route-id", "Retained application release route differs"),
+    ("application", 2, "wrong-route-node", "Retained application release route differs"),
+    ("application", 2, "foreign-route", "Retained application release route differs"),
     ("application", 2, "marty-deploy-linux-arm64", "Platform arm64 operator differs"),
     ("application", 2, "mixed-schema", "Invalid selected platform operator inventory"),
     ("application", 2, "wrong-platform-digest", "Application admission does not match"),
@@ -643,7 +653,9 @@ def test_platform_release_executes_only_the_bound_operator(tmp_path, repo, versi
     stage = tmp_path / "stage"
     stage.mkdir()
     origin = "https://github.com/ElevenID"
-    product_base = f"{repo}/releases/download"
+    route = {"renamed-route": "ElevenID/application", "historical-route": "ElevenID/marty-ui",
+             "foreign-route": "Other/application"}.get(change, f"ElevenID/{repo}")
+    product_base = f"{route.split('/')[-1]}/releases/download"
     platform_base = "platform/releases/download"
     product_tag = "v1.2.3"
     platform_tag = "v2.0.0"
@@ -654,6 +666,11 @@ def test_platform_release_executes_only_the_bound_operator(tmp_path, repo, versi
         path.write_bytes(data if isinstance(data, bytes) else json.dumps(data).encode())
         return path, hashlib.sha256(path.read_bytes()).hexdigest()
 
+    route_metadata, _ = asset("api", "application-repository.json", {
+        "id": 1140864198 if change == "wrong-route-id" else 1140864197,
+        "node_id": "incorrect" if change == "wrong-route-node" else "R_kgDORAA0xQ",
+        "full_name": route,
+    })
     product_source, platform_source = "a" * 40, "b" * 40
     product_signer = f"ElevenID/{repo}"
     inventory_name = "operator-product-inventory.json" if independent else "installer-inventory.json"
@@ -725,7 +742,8 @@ def test_platform_release_executes_only_the_bound_operator(tmp_path, repo, versi
     if change in ("wrong-platform-digest", "missing-platform-digest", *report_faults) and not independent:
         refusal = None
     if change and change not in ("unknown-receipt-schema", "wrong-admission-schema", "mixed-schema",
-                                 "wrong-platform-digest", "missing-platform-digest", *report_faults):
+                                 "wrong-platform-digest", "missing-platform-digest", *report_faults,
+                                 "renamed-route", "historical-route", "wrong-route-id", "wrong-route-node", "foreign-route"):
         change = {"installer-inventory.json": inventory_name, "installer-admission.json": admission_name}.get(change, change)
         changed = {path.name: path for path in [*paths, product_admission, inventory]}[change]
         changed.write_bytes(changed.read_bytes() + b"\n")
@@ -743,7 +761,15 @@ platform_version={platform_tag}
 operator_asset={operator}
 fail() {{ echo "$*" >&2; exit 1; }}
 digest() {{ sha256sum "$1" | cut -d ' ' -f 1; }}
-fetch() {{ relative=${{1#{origin}/}}; cp {shlex.quote(str(fixtures))}/"$relative" "$2"; }}
+fetch() {{
+    if [ "$1" = https://api.github.com/repositories/1140864197 ]; then
+        [ "$3" = 65536 ] || exit 92
+        cp {shlex.quote(str(route_metadata))} "$2"
+    else
+        relative=${{1#{origin}/}}
+        cp {shlex.quote(str(fixtures))}/"$relative" "$2"
+    fi
+}}
 signed_download() {{ fetch "$@"; }}
 verify() {{ printf '%s %s %s %s %s\\n' "${{1##*/}}" "$2" "$3" "$4" "$5:$6"; }}
 """
@@ -838,7 +864,10 @@ version='{version}'
 ])
 def test_channel_pointer_resolves_immutable_metadata_and_refuses_races(tmp_path, change, accepted, repository):
     source=SCRIPT.read_text()
-    helpers=source[source.index('    select_channel() {'):source.index('    if [ -z "$version" ]; then')]
+    route_helpers = source[source.index("    resolve_application_route() {"):source.index("    verify() {")]
+    helpers = route_helpers + source[source.index("    select_channel() {"):source.index('    if [ -z "$version" ]; then')]
+    (tmp_path / "route").write_text(json.dumps(dict(
+        id=1140864197, node_id="R_kgDORAA0xQ", full_name="ElevenID/application")))
     channel=json.dumps(dict(generation=7)).encode()
     pointer=dict(schema="elevenid.installer-channel-pointer/v1", repository=repository,
                  channel="nightly", generation=7, record_sha256=hashlib.sha256(channel).hexdigest())
@@ -867,6 +896,10 @@ count=0
 fail() {{ echo "$*" >&2; exit 1; }}
 digest() {{ sha256sum < "$1" | cut -d ' ' -f 1; }}
 fetch() {{
+  if [ "$1" = https://api.github.com/repositories/1140864197 ]; then
+    cp "$fixtures/route" "$2"
+    return
+  fi
   [ "$1" = "https://api.github.com/repositories/1140864197/contents/nightly.json?ref=installer-channel" ] || exit 90
   [ "$4" = "application/vnd.github.raw+json" ] || exit 91
   count=$((count+1))
@@ -883,24 +916,28 @@ recheck_channel_pointer
     result=run(source=script)
     assert (result.returncode==0)==accepted, result.stderr
     if accepted:
-        assert result.stdout.strip()==f"https://github.com/{repository}/releases/download/installer-channel-nightly-7/installer-channel.json"
+        assert result.stdout.strip() == ("https://github.com/ElevenID/application/releases/download/"
+                                         "installer-channel-nightly-7/installer-channel.json")
     if change=="pointer-race": assert "Channel changed during download" in result.stderr
 
 
 @pytest.mark.skipif(os.name != "posix" or shutil.which("jq") is None, reason="actual Linux shell and jq routing")
 @pytest.mark.parametrize("repository", ["ElevenID/marty-ui", "ElevenID/application"])
+@pytest.mark.parametrize("selection", ["channel", "version"])
 @pytest.mark.parametrize("mixed_signer", [False, True])
-def test_channel_selection_binds_admission_and_operator_to_one_signer(tmp_path, repository, mixed_signer):
+def test_application_selection_binds_admission_and_operator_to_one_signer(tmp_path, repository, selection, mixed_signer):
     source = SCRIPT.read_text()
     flow = source.split("    recheck_channel_pointer() {", 1)[1].split('    chmod 700 "$stage/marty-deploy"', 1)[0]
     flow = flow.split("    if [ -z \"$version\" ]; then", 1)[1]
     flow = '    if [ -z "$version" ]; then' + flow
+    signer_policy = source[source.index("    require_application_signer() {"):source.index("    verify() {")]
     operator = b"fixture operator"
     (tmp_path / "operator").write_bytes(operator)
     source_sha = "a" * 40
     admission_repository = repository
     if mixed_signer:
-        admission_repository = "ElevenID/application" if repository == "ElevenID/marty-ui" else "ElevenID/marty-ui"
+        admission_repository = ("ElevenID/website" if selection == "version" else
+                                "ElevenID/application" if repository == "ElevenID/marty-ui" else "ElevenID/marty-ui")
     admission = json.dumps(dict(schema="elevenid.installer-admission/v1", repository=admission_repository,
         source_sha=source_sha, promotion_source_sha="b" * 40, release_tag="v1.2.3", platform="linux/amd64",
         status="accepted", operator_sha256=hashlib.sha256(operator).hexdigest(), inventory_sha256="c" * 64,
@@ -920,22 +957,29 @@ fixtures={q(str(tmp_path))}
 jq={q(shutil.which("jq"))}
 expected={q(repository)}
 channel=stable
-version=
+version={"v1.2.3" if selection == "version" else ""}
+repo=
 platform=linux/amd64
 operator_asset=marty-deploy-linux-amd64
 fail() {{ echo "$*" >&2; exit 1; }}
 digest() {{ sha256sum < "$1" | cut -d ' ' -f 1; }}
+resolve_application_route() {{
+    application_route=ElevenID/application
+    application_base=https://github.com/ElevenID/application/releases/download
+}}
+{signer_policy}
 select_channel() {{
     repo=$expected
-    base="https://github.com/$repo/releases/download"
+    resolve_application_route
+    base=$application_base
     cp "$fixtures/channel" "$stage/channel.json"
 }}
 recheck_channel_pointer() {{ echo checked-pointer; }}
 run_field() {{ "$jq" -er --arg key "$2" '.[$key]' "$1"; }}
 signed_download() {{
     case "$1" in
-        "$base"/installer-admission-v1.2.3/installer-admission.json) cp "$fixtures/admission" "$2" ;;
-        "$base"/v1.2.3/marty-deploy-linux-amd64) cp "$fixtures/operator" "$2" ;;
+        https://github.com/ElevenID/application/releases/download/installer-admission-v1.2.3/installer-admission.json) cp "$fixtures/admission" "$2" ;;
+        https://github.com/ElevenID/application/releases/download/v1.2.3/marty-deploy-linux-amd64) cp "$fixtures/operator" "$2" ;;
         *) exit 91 ;;
     esac
 }}
@@ -951,9 +995,10 @@ verify() {{
         assert "marty-deploy:" not in result.stdout and "checked-pointer" not in result.stdout
     else:
         assert result.returncode == 0, result.stderr
-        assert result.stdout.splitlines() == [f"channel.json:installer-promote.yml:{repository}",
-            f"admission.json:installer-promote.yml:{repository}", f"marty-deploy:cd.yml:{repository}",
-            "checked-pointer"]
+        expected = [f"admission.json:installer-promote.yml:{repository}", f"marty-deploy:cd.yml:{repository}"]
+        if selection == "channel":
+            expected = [f"channel.json:installer-promote.yml:{repository}", *expected, "checked-pointer"]
+        assert result.stdout.splitlines() == expected
 
 
 def test_version_admission_uses_separate_metadata_release_without_changing_payload_location():

@@ -19,7 +19,7 @@ main() (
             '--platform-release TAG selects an exact stable platform operator and its signed application pairing for managed rootless installation.' \
             '--export-platform-operator SHA256 writes the authenticated Linux amd64 executable to stdout. Use it with --platform-release TAG for an approved independent operator and application pair.' \
             'Redirect the output into private storage. Export verifies the exact requested digest and requires no Docker connection.' \
-            '--candidate-repository selects the original or renamed application repository for this exact nightly; the historical repository is the default.' \
+            '--candidate-repository requires the exact nightly inventory to use the specified application signer. By default, either approved signer for the retained repository is accepted.' \
             'Managed OpenBao is the default; --foundation-file is optional. Host setup is separate: the installer does not use sudo or install OS packages.' \
             '--external-oidc-file selects external login with managed OpenBao using a private JSON file at an absolute path; it cannot be combined with --foundation-file or host/compatibility checks. See docs/installer-external-oidc.md.' \
             '--external-postgres-file selects a preprovisioned TLS PostgreSQL endpoint and private password file; it requires --external-oidc-file. See docs/installer-external-postgres.md.' \
@@ -313,10 +313,25 @@ main() (
         chmod 700 "$stage/cosign" "$gh"
         verifiers_ready=true
     }
-    repo=ElevenID/marty-ui
-    base="https://github.com/$repo/releases/download"
+    repo=
+    # Download through the retained identity and verify each record against its producer.
     run_field() {
         "$jq" -er --arg key "$2" '.[$key] | select(type == "number" and . > 0 and . < 9007199254740992 and floor == .)' "$1"
+    }
+    resolve_application_route() {
+        fetch https://api.github.com/repositories/1140864197 "$stage/application-repository.json" 65536
+        application_route=$("$jq" -er '
+            select(type == "object" and .id == 1140864197 and .node_id == "R_kgDORAA0xQ")
+            | .full_name
+            | select(. == "ElevenID/marty-ui" or . == "ElevenID/application")
+        ' "$stage/application-repository.json") || fail 'Retained application release route differs'
+        application_base="https://github.com/$application_route/releases/download"
+    }
+    require_application_signer() {
+        case "$application_route:$1" in
+            ElevenID/marty-ui:ElevenID/marty-ui|ElevenID/application:ElevenID/marty-ui|ElevenID/application:ElevenID/application) ;;
+            *) fail 'Retained application release route differs from selected signer' ;;
+        esac
     }
     verify() {
         signer_repo=${6:-$repo}
@@ -434,7 +449,9 @@ main() (
         product_run=$(run_field "$product_inputs" build_run_id)
         product_attempt=$(run_field "$product_inputs" build_run_attempt)
         product_inventory_sha=$("$jq" -er '.inventory_sha256 | select(test("^[0-9a-f]{64}$"))' "$product_inputs")
-        product_base="https://github.com/$product_repo/releases/download"
+        resolve_application_route
+        require_application_signer "$product_repo"
+        product_base=$application_base
         product_admission="$stage/$product_admission_name.json"
         product_inventory="$stage/$product_inventory_name.json"
         signed_download "$product_base/$product_admission_name-$product_tag/$product_admission_name.json" "$product_admission" 65536
@@ -516,9 +533,13 @@ main() (
     fi
     if [ "$candidate_test" = true ]; then
         printf '%s\n' 'Marty candidate test: unqualified nightly; installation Ready is not granted.' >&2
-        candidate_repo="${candidate_repository:-$repo}"
-        candidate_base="https://github.com/$candidate_repo/releases/download"
+        resolve_application_route
+        candidate_base=$application_base
         signed_download "$candidate_base/$version/installer-inventory.json" "$stage/installer-inventory.json" 65536
+        candidate_repo=$("$jq" -er '.repository' "$stage/installer-inventory.json")
+        require_application_signer "$candidate_repo"
+        [ -z "$candidate_repository" ] || [ "$candidate_repository" = "$candidate_repo" ] ||
+            fail 'Candidate inventory differs from the requested signer'
         source=$("$jq" -er '.source_sha | select(test("^[0-9a-f]{40}$"))' "$stage/installer-inventory.json")
         build_run=$(run_field "$stage/installer-inventory.json" build_run_id)
         build_attempt=$(run_field "$stage/installer-inventory.json" build_run_attempt)
@@ -566,7 +587,9 @@ main() (
             and (.record_sha256 | type == "string" and test("^[0-9a-f]{64}$"))
         ' "$stage/channel-pointer.json" >/dev/null || fail 'Invalid channel pointer'
         repo=$("$jq" -er '.repository' "$stage/channel-pointer.json")
-        base="https://github.com/$repo/releases/download"
+        resolve_application_route
+        require_application_signer "$repo"
+        base=$application_base
         generation=$("$jq" -er '.generation | tostring' "$stage/channel-pointer.json")
         signed_download "$base/installer-channel-$channel-$generation/installer-channel.json" "$stage/channel.json" 65536
         [ "$(digest "$stage/channel.json")" = "$("$jq" -er '.record_sha256' "$stage/channel-pointer.json")" ] || fail 'Channel record differs from pointer'
@@ -593,8 +616,15 @@ main() (
         printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-nightly\.20[0-9]{6}\.[1-9][0-9]*)?$' || fail 'Invalid channel version'
         case "$channel:$version" in nightly:*-nightly.*|stable:v*) ;; *) fail 'Channel tier differs' ;; esac
         case "$channel:$version" in stable:*-nightly.*) fail 'Channel tier differs' ;; esac
+    else
+        resolve_application_route
+        base=$application_base
     fi
     signed_download "$base/installer-admission-$version/installer-admission.json" "$stage/admission.json" 65536
+    if [ -z "$repo" ]; then
+        repo=$("$jq" -er '.repository' "$stage/admission.json")
+        require_application_signer "$repo"
+    fi
     source=$("$jq" -er '.source_sha | select(test("^[0-9a-f]{40}$"))' "$stage/admission.json")
     promotion_source=$("$jq" -er '.promotion_source_sha | select(test("^[0-9a-f]{40}$"))' "$stage/admission.json")
     verify "$stage/admission.json" installer-promote.yml "$promotion_source" \
