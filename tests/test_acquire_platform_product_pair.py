@@ -16,11 +16,12 @@ pytestmark = pytest.mark.skipif(os.name != "posix", reason="requires private POS
 
 @pytest.mark.parametrize("phase", ["staged", "published"])
 @pytest.mark.parametrize("match", [True, False])
-def test_pair_requires_exact_platform_product_receipt(tmp_path, monkeypatch, phase, match):
+@pytest.mark.parametrize("inventory_version", [1, 2])
+def test_pair_requires_exact_platform_product_receipt(tmp_path, monkeypatch, phase, match, inventory_version):
     tmp_path.chmod(0o700)
     root = tmp_path / "result"
     candidate = pair.Candidate("v0.1.3", "a" * 40, 123, 1, "b" * 64, "c" * 64,
-                               inventory_version=2)
+                               inventory_version=inventory_version)
     archive = tmp_path / "staged.zip" if phase == "staged" else None
 
     def acquire(selected, output, operator, gh, cosign, *, archive=None, token=""):
