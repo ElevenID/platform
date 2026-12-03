@@ -72,7 +72,6 @@ def acquire_pair(phase: str, destination: Path, candidate: Candidate, gh: Path, 
                  token: str = "") -> dict:
     """Produce a paired acquisition checkpoint without starting the operator."""
     candidate.validate()
-    require(candidate.inventory_version == 2, "independent acquisition requires a dual Platform inventory")
     require(destination.is_absolute() and destination.parent.resolve(strict=True) == destination.parent,
             "paired acquisition requires an absolute non-symlink output path")
     parent = destination.parent.stat()
@@ -115,6 +114,8 @@ def acquire_pair(phase: str, destination: Path, candidate: Candidate, gh: Path, 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("phase", choices=("staged", "published"))
+    parser.add_argument("--inventory-version", type=int, choices=(1, 2), default=1,
+                        help="exact Platform inventory version (default: 1, Linux amd64)")
     for name in ("tag", "source", "inputs-sha", "inventory-sha", "application-tag", "application-source"):
         parser.add_argument(f"--{name}", required=True)
     for name in ("run", "attempt", "application-run", "application-attempt"):
@@ -125,7 +126,7 @@ def main() -> None:
     parser.add_argument("--archive", type=Path)
     args = parser.parse_args()
     candidate = Candidate(args.tag, args.source, args.run, args.attempt, args.inputs_sha,
-                          args.inventory_sha, inventory_version=2)
+                          args.inventory_sha, inventory_version=args.inventory_version)
     try:
         acquire_pair(
             args.phase, args.destination, candidate, args.gh, args.cosign,

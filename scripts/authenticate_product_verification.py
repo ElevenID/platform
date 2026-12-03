@@ -16,7 +16,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from product_evidence_intake import bind_report, read_json, require
+from product_evidence_intake import LEGACY_REPORT, LINUX_REPORT, bind_report, read_json, require
 
 from product_package_identity import LEGACY_PRODUCT_REPOSITORY, PRODUCT_REPOSITORIES, PRODUCT_REPOSITORY_ID
 PRODUCER_WORKFLOW = ".github/workflows/product-packages.yml"
@@ -151,6 +151,24 @@ def package_from_archive(archive: Path, destination: Path) -> Path:
     return destination
 
 
+def verify_report_detail(schema: str, detail: dict, artifact: dict) -> None:
+    if schema == LEGACY_REPORT:
+        expected = "marty.product-artifact-verification-detail/v1"
+    else:
+        require(schema == LINUX_REPORT, "verification report schema changed")
+        expected = "marty.product-artifact-verification-detail/v2"
+    require(detail.get("schema") == expected and detail.get("producer_artifact_id") == str(artifact["id"])
+            and detail.get("producer_artifact_digest") == artifact["digest"],
+            "signed detail differs from authenticated producer artifact")
+    if schema == LINUX_REPORT:
+        payload = detail.get("payload")
+        require(detail.get("platform") == "linux/amd64" and isinstance(payload, dict),
+                "signed detail does not describe Linux amd64 payload verification")
+        raw = (json.dumps(payload, sort_keys=True, indent=2) + "\n").encode("utf-8")
+        require(detail.get("payload_report_sha256") == "sha256:" + hashlib.sha256(raw).hexdigest(),
+                "signed Linux payload report digest differs")
+
+
 def authenticate(product: str, producer_id: str, verifier_id: str, *,
                  producer_repository: str = LEGACY_PRODUCT_REPOSITORY,
                  verifier_repository: str = LEGACY_PRODUCT_REPOSITORY) -> dict:
@@ -190,12 +208,7 @@ def authenticate(product: str, producer_id: str, verifier_id: str, *,
         candidate_name = (f"{product}-{report['candidate']['version']}-candidate-"
                           f"{producer_id}-{producer['run_attempt']}")
         candidate_artifact = exact_artifact(producer, candidate_name)
-        require(
-            detail.get("schema") == "marty.product-artifact-verification-detail/v1"
-            and detail.get("producer_artifact_id") == str(candidate_artifact["id"])
-            and detail.get("producer_artifact_digest") == candidate_artifact["digest"],
-            "signed detail differs from authenticated producer artifact",
-        )
+        verify_report_detail(report.get("schema"), detail, candidate_artifact)
         candidate = root / "candidate"
         download(producer, candidate_artifact, candidate,
                  {"product-package.tar.gz", "product-package.tar.gz.sha256"})

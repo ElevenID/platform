@@ -84,9 +84,18 @@ def fixture(tmp_path: Path, product: str, *, producer_repository="ElevenID/marty
 
 
 @pytest.mark.parametrize("product", list(ROLES))
-def test_report_binds_exact_candidate_but_makes_no_release_claim(tmp_path, product):
-    package, archive, report, _ = fixture(tmp_path, product)
+@pytest.mark.parametrize("linux_only", [False, True])
+def test_report_binds_exact_candidate_but_makes_no_release_claim(tmp_path, product, linux_only):
+    package, archive, report, value = fixture(tmp_path, product)
+    if linux_only:
+        value["schema"] = INTAKE["LINUX_REPORT"]
+        report.write_text(json.dumps(value), encoding="utf-8")
+        with pytest.raises(ValueError, match="verification checks"):
+            INTAKE["bind_report"](package, archive, report, sha(report.read_bytes()))
+        value["checks"]["linux_amd64"] = value["checks"].pop("cross_host")
+        report.write_text(json.dumps(value), encoding="utf-8")
     record = INTAKE["bind_report"](package, archive, report, sha(report.read_bytes()))
+    assert record["required_checks"] == sorted(value["checks"])
     assert record["state"] == "pending_authenticated_promotion"
     assert record["candidate"]["product"] == product
     assert record["verification_report_sha256"] == sha(report.read_bytes())

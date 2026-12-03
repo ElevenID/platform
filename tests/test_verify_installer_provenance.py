@@ -54,6 +54,26 @@ def test_exact_verifier_arguments_and_optional_blob_signature(candidate):
                         "--certificate-oidc-issuer", verifier.ISSUER]
 
 
+def test_platform_promotion_requires_its_own_repository_and_workflow(candidate):
+    _, args, output, cert = candidate
+    repository = verifier.PLATFORM_OPERATOR_REPOSITORY
+    workflow = verifier.PLATFORM_PROMOTION_WORKFLOW
+    cert.update(sourceRepositoryURI=f"https://github.com/{repository}",
+                sourceRepositoryIdentifier=verifier.PLATFORM_OPERATOR_REPOSITORY_ID,
+                runInvocationURI=f"https://github.com/{repository}/actions/runs/42/attempts/2",
+                buildSignerURI=f"https://github.com/{repository}/{workflow}@refs/heads/main")
+    expected = {key: args[key] for key in ("source_sha", "run_id", "run_attempt")}
+    verifier.verified_certificate(json.dumps(output), workflow=workflow, producer_repository=repository, **expected)
+    with pytest.raises(ValueError, match="attestation identity"):
+        verifier.verified_certificate(json.dumps(output), workflow=verifier.PLATFORM_OPERATOR_WORKFLOW,
+                                      producer_repository=repository, **expected)
+    with pytest.raises(ValueError, match="attestation identity"):
+        verifier.verified_certificate(json.dumps(output), workflow=workflow,
+                                      producer_repository="ElevenID/application", **expected)
+    with pytest.raises(ValueError, match="expected installer identity"):
+        verifier.producer_identifier(repository, ".github/workflows/unrelated.yml")
+
+
 def test_renamed_producer_requires_exact_certificate_name_and_retained_id(candidate):
     paths, args, result, cert = candidate
     renamed = "ElevenID/application"

@@ -11,7 +11,8 @@ use crate::{
     installer_release::{self as release, Inventory},
     installer_state::{InstallerState, Journal, LockedInspection, Phase},
     installer_verify::{
-        check_private_asset, read_private_bytes, read_private_record, VerificationTools,
+        check_private_asset, parse_bound_product_inventory, read_private_bytes,
+        read_private_record, read_product_inventory, VerificationTools,
     },
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -302,16 +303,6 @@ fn asset_limit(name: &str) -> Option<u64> {
     }
 }
 
-fn inventory(bytes: &[u8], journal: &Journal) -> Result<Inventory> {
-    require(format!("sha256:{}", release::sha256(bytes)) == journal.identity().inventory_sha256)?;
-    let value = release::parse_inventory(bytes)?;
-    require(
-        value.source_sha == journal.identity().source_sha
-            && value.release_tag == journal.identity().release_tag,
-    )?;
-    Ok(value)
-}
-
 fn verified(raw: &[u8], inventory_bytes: &[u8], journal: &Journal) -> Result<Verified> {
     let receipt_sha256 = release::sha256(raw);
     require(journal.hosting_addon_sha256() == Some(receipt_sha256.as_str()))?;
@@ -324,7 +315,7 @@ fn verified(raw: &[u8], inventory_bytes: &[u8], journal: &Journal) -> Result<Ver
             && receipt.inventory_sha256 == journal.identity().inventory_sha256
             && receipt.assets.len() == 9,
     )?;
-    let inventory = inventory(inventory_bytes, journal)?;
+    let inventory = parse_bound_product_inventory(inventory_bytes, journal)?;
     fs::directory(&receipt.installation, REFUSED)?;
     let directory = receipt.installation.join("downloads").join(DIRECTORY);
     let held = fs::directory(&directory, REFUSED)?;
@@ -410,10 +401,7 @@ pub(crate) async fn prepare(
             view.journal().hosting_addon_sha256().is_none()
                 && view.diagnostic_record(RECORD, true)?.is_none(),
         )?;
-        let current = inventory(
-            &view.read_evidence("installer-inventory.json")?,
-            view.journal(),
-        )?;
+        let current = read_product_inventory(view)?;
         require(&current == expected)?;
         Ok(installer_hosting::load(view)?.is_some_and(|selection| selection.connector().is_some()))
     })?;
@@ -424,14 +412,15 @@ pub(crate) async fn prepare(
     let parent = fs::directory(&parent_path, REFUSED)?;
     let held = create_directory(&parent, DIRECTORY)?;
     let directory = parent_path.join(DIRECTORY);
-    let fetcher = GitHubReleaseFetcher::new()?;
+    let fetcher = GitHubReleaseFetcher::for_product(&expected.repository)?;
     fetcher.fetch_record(&expected.release_tag, MANIFEST, &directory.join(MANIFEST)).await
         .map_err(|_| "selected Cloudflare add-on is unavailable; select a new signed release that includes the complete optional add-on")?;
     sidecars(&fetcher, &expected.release_tag, MANIFEST, &directory).await?;
     let workflow = release::build_workflow(&expected.release_tag)?;
     let verify = |name: &str| {
-        tools.verify(
+        tools.verify_application_asset(
             &directory.join(name),
+            &expected.repository,
             workflow,
             &expected.source_sha,
             expected.build_run_id,

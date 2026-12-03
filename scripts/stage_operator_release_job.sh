@@ -3,27 +3,14 @@
 set -euo pipefail
 umask 077
 
-[[ $# == 1 && "$ROOT" == "$RUNNER_TEMP"/operator-release ]]
-arch=$1
-member=()
-case "$arch" in
-  amd64)
-    target=x86_64-unknown-linux-musl
-    cosign_sha=424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa
-    cosign_size=145688404
-    gh_sha=62ccf747115ddc61237efffdde66a3c8f70ba249433dc64f70801089b59c59c8
-    gh_size=15031001
-    ;;
-  arm64)
-    target=aarch64-unknown-linux-musl
-    cosign_sha=ade83b7aac62e131cacfe96d958948b2150cc9efec46a570a2649b8e27dedad2
-    cosign_size=136437761
-    gh_sha=4c3e99a50bd8b181a3fe9d69b25dd978bac768148d88f01507c6b4d1ef61a443
-    gh_size=13660128
-    member=(--arm64-release-member)
-    ;;
-  *) exit 1 ;;
-esac
+[[ $# == 0 && "$ROOT" == "$RUNNER_TEMP"/operator-release ]]
+arch=amd64
+target=x86_64-unknown-linux-musl
+cosign_sha=424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa
+cosign_size=145688404
+gh_sha=62ccf747115ddc61237efffdde66a3c8f70ba249433dc64f70801089b59c59c8
+gh_size=15031001
+product_args=()
 case "${PRODUCT_INVENTORY_MODE:-}" in
   installer)
     inventory=installer-inventory.json
@@ -32,7 +19,7 @@ case "${PRODUCT_INVENTORY_MODE:-}" in
   product)
     inventory=operator-product-inventory.json
     installer_subjects=()
-    member+=(--product-inventory)
+    product_args=(--product-inventory)
     ;;
   *) echo "Unsupported product inventory selection" >&2; exit 1 ;;
 esac
@@ -82,6 +69,6 @@ python3 scripts/qualify_native_operator.py --directory "$ROOT/assets" --target-d
   --cosign "$ROOT/cosign" --gh "$ROOT/gh" --producer-repository "$PRODUCT_REPOSITORY" \
   --tag "$PRODUCT_TAG" --source-sha "$PRODUCT_SHA" --run-id "$PRODUCT_RUN" --run-attempt "$PRODUCT_ATTEMPT" \
   --release-dir "$ROOT/subjects" --platform-source-sha "$GITHUB_SHA" --platform-tag "$PLATFORM_TAG" \
-  --platform-run-id "$GITHUB_RUN_ID" --platform-run-attempt "$GITHUB_RUN_ATTEMPT" "${member[@]}"
+  --platform-run-id "$GITHUB_RUN_ID" --platform-run-attempt "$GITHUB_RUN_ATTEMPT" "${product_args[@]}"
 printf '%s  %s\n' "$PRODUCT_INPUTS_SHA256" "$ROOT/subjects/operator-product-inputs.json" | sha256sum -c -
 printf 'PRODUCT_INVENTORY_NAME=%s\n' "$inventory" >> "$GITHUB_ENV"
