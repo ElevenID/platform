@@ -750,7 +750,7 @@ fn history(view: &LockedInspection, installation: &Path) -> Result<History> {
     })
 }
 
-fn persist(
+pub(crate) fn persist(
     state: &mut LockedMaintenance,
     installation: &Path,
     name: &str,
@@ -1066,6 +1066,40 @@ pub(crate) fn require_selected_caller(view: &LockedInspection, installation: &Pa
         )?;
     }
     Ok(())
+}
+
+/// An origin cutover may outlive its first Docker call. Verify the selected
+/// admitted operator without trying to start or load a possibly mixed runtime.
+pub(crate) fn require_admitted_origin_caller(
+    view: &LockedInspection,
+    installation: &Path,
+) -> Result<()> {
+    let history = history(view, installation)?;
+    let selected = history.selected().ok_or(REFUSED)?;
+    let target = &selected.intent.target;
+    require(
+        history.pending_sequence().is_none()
+            && selected.completed
+            && target.admission_sha256.is_some()
+            && std::env::current_exe().map_err(|_| REFUSED)? == target.path(installation)
+            && installer_verify::current_operator_digest()? == target.sha256,
+    )?;
+    verify_staged(installation, &selected.intent)?;
+    let predecessors = History {
+        attempts: history
+            .attempts
+            .iter()
+            .filter(|entry| entry.intent.sequence < selected.intent.sequence)
+            .cloned()
+            .collect(),
+        selector: None,
+        selector_bytes: None,
+        incomplete_intent: None,
+    };
+    require_quiescent(
+        installation,
+        &predecessor_units(&selected.intent.retained, &predecessors),
+    )
 }
 
 pub(crate) fn selected_unit_exports(

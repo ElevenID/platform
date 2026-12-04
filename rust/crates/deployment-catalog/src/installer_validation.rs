@@ -282,7 +282,12 @@ pub(crate) fn observe_locked(
     } else {
         None
     };
-    let hosting = crate::installer_hosting::resolve(state)?;
+    let hosting = if let Ok(session) = installer_doctor::load_session(state, installation) {
+        crate::installer_hosting::for_inputs(&session.inputs)?
+            .map_or_else(|| crate::installer_hosting::resolve(state), Ok)?
+    } else {
+        crate::installer_hosting::resolve(state)?
+    };
     let alias = hosting.public_entry_origin().map(|origin| origin.as_str());
     let mut observed = vec![false; 7];
     let mut page = None;
