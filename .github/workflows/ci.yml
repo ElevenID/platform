@@ -212,6 +212,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
+          APPLICATION_ACCEPTANCE_READ_TOKEN: ${{ inputs.fixture_delivery == 'actions' && secrets.APPLICATION_ACCEPTANCE_READ_TOKEN || '' }}
           FIXTURE_DELIVERY: ${{ inputs.fixture_delivery }}
           FIXTURE_REPOSITORY: ${{ inputs.fixture_repository }}
           FIXTURE_SOURCE: ${{ inputs.fixture_source }}
@@ -229,7 +230,11 @@ jobs:
             --gh "$scratch/gh_2.103.2_linux_amd64/bin/gh" --output "$scratch/product-inputs")
           case "$FIXTURE_DELIVERY" in
             actions)
-              python3 scripts/acquire_application_packager_inputs.py "${fixture_args[@]}" \
+              if [[ -z "$APPLICATION_ACCEPTANCE_READ_TOKEN" ]]; then
+                echo "::error::Application Actions fixture replay requires APPLICATION_ACCEPTANCE_READ_TOKEN with Actions read on Application."
+                exit 1
+              fi
+              GH_TOKEN="$APPLICATION_ACCEPTANCE_READ_TOKEN" python3 scripts/acquire_application_packager_inputs.py "${fixture_args[@]}" \
                 --artifact-id "$FIXTURE_ARTIFACT" --artifact-sha256 "$FIXTURE_ARTIFACT_SHA256"
               ;;
             retained-release)
