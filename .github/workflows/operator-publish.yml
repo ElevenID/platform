@@ -37,7 +37,7 @@ concurrency:
 jobs:
   publish:
     if: github.repository == 'ElevenID/platform' && github.repository_id == '1459541945' && github.ref == 'refs/heads/main' && github.ref_protected
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
       actions: read
