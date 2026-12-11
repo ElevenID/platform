@@ -399,6 +399,79 @@ pub fn expected_secrets(owner: &str) -> BTreeSet<&'static str> {
     }
 }
 
+// The managed Keycloak bridge is a second reviewed Flow shape. Legacy
+// packages retain the original inventory; partial configurations and arbitrary
+// extra references must not qualify as either shape.
+const MANAGED_FLOW_FIXED: [(&str, &str); 3] = [
+    (
+        "KEYCLOAK_FLOW_SERVICE_TOKEN_FILE",
+        "/run/secrets/keycloak_flow_service_token",
+    ),
+    ("MANAGED_AUTHORITY_HTTPS_ADDR", "0.0.0.0:8443"),
+    ("MANAGED_AUTHORITY_TLS_KMS_PROVIDER", "openbao-transit"),
+];
+const MANAGED_FLOW_ALIASES: [(&str, &str); 6] = [
+    (
+        "MANAGED_AUTHORITY_TLS_CERT_FILE",
+        "GRPC_WORKLOAD_TLS_SERVER_CERT",
+    ),
+    (
+        "MANAGED_AUTHORITY_TLS_KMS_ADDR",
+        "GRPC_WORKLOAD_TLS_SERVER_KMS_ADDR",
+    ),
+    (
+        "MANAGED_AUTHORITY_TLS_KMS_CA_CERT_FILE",
+        "GRPC_WORKLOAD_TLS_SERVER_KMS_CA_CERT",
+    ),
+    (
+        "MANAGED_AUTHORITY_TLS_KMS_TOKEN_FILE",
+        "GRPC_WORKLOAD_TLS_SERVER_KMS_TOKEN_FILE",
+    ),
+    (
+        "MANAGED_AUTHORITY_TLS_KMS_KEY_NAME",
+        "GRPC_WORKLOAD_TLS_SERVER_KMS_KEY_NAME",
+    ),
+    (
+        "MANAGED_AUTHORITY_TLS_KMS_KEY_VERSION",
+        "GRPC_WORKLOAD_TLS_SERVER_KMS_KEY_VERSION",
+    ),
+];
+
+fn managed_flow_field(key: &str) -> bool {
+    key.starts_with("MANAGED_AUTHORITY_") || key.starts_with("KEYCLOAK_FLOW_SERVICE_TOKEN")
+}
+
+fn expected_runtime_secrets(
+    owner: &str,
+    environment: &serde_json::Map<String, Value>,
+) -> Result<BTreeSet<&'static str>> {
+    let mut mounts = expected_secrets(owner);
+    let actual = environment
+        .keys()
+        .map(String::as_str)
+        .filter(|key| managed_flow_field(key))
+        .collect::<BTreeSet<_>>();
+    if actual.is_empty() {
+        return Ok(mounts);
+    }
+    require(owner == "flow")?;
+    let expected = MANAGED_FLOW_FIXED
+        .iter()
+        .chain(MANAGED_FLOW_ALIASES.iter())
+        .map(|(key, _)| *key)
+        .collect::<BTreeSet<_>>();
+    require(actual == expected)?;
+    for (key, value) in MANAGED_FLOW_FIXED {
+        require(environment.get(key) == Some(&json!(value)))?;
+    }
+    for (key, original) in MANAGED_FLOW_ALIASES {
+        let value = text(environment.get(original).ok_or(ERROR)?)?;
+        require(!value.is_empty() && environment.get(key) == Some(&json!(value)))?;
+    }
+    mounts.insert("keycloak_flow_service_token");
+    Ok(mounts)
+}
+
 fn secret_field(owner: &str, key: &str) -> Result<&'static str> {
     match key {
         "MARTY_DB_PASSWORD_FILE" => Ok("marty_db_password"),
@@ -425,6 +498,18 @@ fn secret_field(owner: &str, key: &str) -> Result<&'static str> {
         "BAO_TOKEN_FILE" => Ok("openbao_service_token"),
         "FLOW_WEBHOOK_SECRET_FILE" => Ok("flow_webhook_secret"),
         "FLOW_APPLICATION_EVENT_HMAC_KEY_FILE" => Ok("flow_application_event_hmac_key"),
+        "KEYCLOAK_FLOW_SERVICE_TOKEN_FILE" if owner == "flow" => {
+            Ok("keycloak_flow_service_token")
+        }
+        "MANAGED_AUTHORITY_TLS_CERT_FILE" if owner == "flow" => {
+            Ok("flow_workload_server_cert")
+        }
+        "MANAGED_AUTHORITY_TLS_KMS_CA_CERT_FILE" if owner == "flow" => {
+            Ok("openbao_tls_ca_cert")
+        }
+        "MANAGED_AUTHORITY_TLS_KMS_TOKEN_FILE" if owner == "flow" => {
+            Ok("flow_server_tls_kms_token")
+        }
         "GRPC_WORKLOAD_TLS_CLIENT_CERT" if owner == "gateway" => Ok("gateway_workload_client_cert"),
         "GRPC_WORKLOAD_TLS_CLIENT_CERT" => Ok("flow_workload_client_cert"),
         "GRPC_WORKLOAD_TLS_CLIENT_KMS_CA_CERT" | "GRPC_WORKLOAD_TLS_SERVER_KMS_CA_CERT" => {
@@ -552,7 +637,7 @@ impl ClosedSelfhostModel {
                         == path_text(&self.secret_directory.join(source))?,
                 )?;
             }
-            require(mounts == expected_secrets(owner))?;
+            require(mounts == expected_runtime_secrets(owner, environment)?)?;
             for (key, value) in environment {
                 if key == "PASSPORT_TENANT_API_KEYS_FILE"
                     || optional_file_selectors.contains(&key.as_str())
@@ -738,8 +823,11 @@ impl ClosedSelfhostModel {
                     environment.insert(key.into(), endpoints.port(role).to_string());
                 }
             }
-            let mounts = expected_secrets(owner)
-                .into_iter()
+            let mounts = expected_runtime_secrets(
+                owner,
+                object(&self.full_model["services"][owner]["environment"])?,
+            )?
+            .into_iter()
                 .map(|source| {
                     (
                         format!("/run/secrets/{source}"),
@@ -1073,6 +1161,40 @@ pub fn qualify(repo: &Path, extracted: &Path) {
             .collect(),
     );
     let mapped = model.map_owned_endpoints(&endpoints).unwrap();
+    // Exercise both explicitly supported inventories using the real rendered
+    // Flow server inputs, even when the consumer still uses the legacy graph.
+    let mut managed = object(&model.full_model["services"]["flow"]["environment"])
+        .unwrap()
+        .clone();
+    managed.retain(|key, _| !managed_flow_field(key));
+    let legacy = expected_secrets("flow");
+    assert_eq!(expected_runtime_secrets("flow", &managed).unwrap(), legacy);
+    for (key, value) in MANAGED_FLOW_FIXED {
+        managed.insert(key.into(), json!(value));
+    }
+    for (key, original) in MANAGED_FLOW_ALIASES {
+        managed.insert(key.into(), managed[original].clone());
+    }
+    let mut expected_managed = legacy;
+    expected_managed.insert("keycloak_flow_service_token");
+    assert_eq!(
+        expected_runtime_secrets("flow", &managed).unwrap(),
+        expected_managed
+    );
+    assert!(expected_runtime_secrets("gateway", &managed).is_err());
+    for key in [
+        "KEYCLOAK_FLOW_SERVICE_TOKEN_FILE",
+        "MANAGED_AUTHORITY_TLS_CERT_FILE",
+        "MANAGED_AUTHORITY_TLS_KMS_KEY_NAME",
+    ] {
+        let mut partial = managed.clone();
+        partial.remove(key);
+        assert!(expected_runtime_secrets("flow", &partial).is_err());
+        partial.insert(key.into(), json!("wrong-reference"));
+        assert!(expected_runtime_secrets("flow", &partial).is_err());
+    }
+    managed.insert("MANAGED_AUTHORITY_EXTRA".into(), json!("unexpected"));
+    assert!(expected_runtime_secrets("flow", &managed).is_err());
     for owner in OWNERS {
         assert_eq!(mapped.environments[*owner]["ENVIRONMENT"], "production");
         for (key, value) in object(&model.full_model["services"][owner]["environment"]).unwrap() {
@@ -1082,7 +1204,12 @@ pub fn qualify(repo: &Path, extracted: &Path) {
         }
         assert_eq!(
             mapped.secret_mounts[*owner].len(),
-            expected_secrets(owner).len()
+            expected_runtime_secrets(
+                owner,
+                object(&model.full_model["services"][owner]["environment"]).unwrap(),
+            )
+            .unwrap()
+            .len()
         );
         let mut allowed: BTreeSet<&str> = MAPPINGS
             .iter()
