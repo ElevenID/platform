@@ -15,7 +15,8 @@ installed qualification before it can be admitted for normal installation.
 
 ## Installer entry point
 
-Inspect the available options locally:
+Run the help command from this checkout. The first line begins with
+`Usage: install.sh`; it needs no Docker daemon.
 
 ```sh
 sh install.sh --help
@@ -93,16 +94,19 @@ Linux bootstrap tests use a POSIX shell, core utilities, `jq` and `setpriv` wher
 available. Platform/process-specific tests skip when their real preconditions
 are unavailable. Test downloads, Docker observations and signature responses
 are synthetic; the suite does not deploy a stack or qualify a live release.
-Python CI runs with this checkout alone. Rust CI also checks out the pinned
-product inputs for the packager integration tests. Both jobs use read-only
-permissions.
+CI runs on Ubuntu 26.04 LTS AMD64. The Python check runs from this checkout.
+The static operator build and the native installer fixture suites run in
+parallel, with a required check that waits for both. Each native job
+authenticates the selected product inputs independently.
+[Platform checks](https://github.com/ElevenID/platform/actions/workflows/ci.yml)
 
 ## Migration status
 
-The source extraction includes native operator compilation, product artifact
-verification, and independent bootstrap admission. The first immutable Platform
-release and the paired application product still need signed selection and
-installed qualification for fresh install, upgrade, rollback and recovery.
+Platform has published the immutable
+[v0.1.5 Linux AMD64 operator candidate](https://github.com/ElevenID/platform/releases/tag/v0.1.5).
+Its signed inventory binds historical Application v1.1.292 product inputs.
+Stable paired installation still needs a signed admission and installed
+qualification for fresh install, upgrade, rollback, and recovery.
 Application publication, deployment catalogs and Helm consumers migrate through
 their existing compatibility gates. Historical package descriptors and original
 release proofs remain supported.
