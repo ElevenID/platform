@@ -22,9 +22,9 @@ Run the help command from this checkout. The first line begins with
 sh install.sh --help
 ```
 
-The existing supported bootstrap target is Linux amd64, using a regular non-root
-account with no-new-privileges and an already-running, same-user rootless Docker
-daemon. On that prepared host, the limited host check is:
+The reference deployment host runs Ubuntu 26.04.1 LTS on amd64. Use a regular
+non-root account with no-new-privileges and an already-running, same-user
+rootless Docker daemon. On that prepared host, the limited host check is:
 
 ```sh
 /usr/bin/setpriv --no-new-privs -- sh /absolute/platform/install.sh --check-host
