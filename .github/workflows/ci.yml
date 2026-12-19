@@ -146,9 +146,27 @@ jobs:
       - name: Select the operator Rust toolchain
         if: steps.scope.outputs.native-unaffected != 'true'
         run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Create private native qualification scratch
+        if: steps.scope.outputs.native-unaffected != 'true'
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch=$(mktemp -d "$RUNNER_TEMP/native-operator.XXXXXX")
+          printf 'MARTY_OPERATOR_QUALIFICATION_SCRATCH=%s\n' "$scratch" >> "$GITHUB_ENV"
       - name: Test the independent Rust workspace
         if: steps.scope.outputs.native-unaffected != 'true' && matrix.lane == 'fixtures'
-        run: cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml --workspace
+        env:
+          CARGO_INCREMENTAL: '0'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_PROFILE_TEST_DEBUG: '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch=${MARTY_OPERATOR_QUALIFICATION_SCRATCH:?}
+          # Reuse dependency objects within this runner; Cargo still evaluates
+          # the distinct workspace and catalog fingerprints for each build.
+          cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml \
+            --target-dir "$scratch/target" --workspace
 
       - name: Resolve the retained application repository for historical fixture downloads
         if: steps.scope.outputs.native-unaffected != 'true'
@@ -180,8 +198,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          scratch=$(mktemp -d "$RUNNER_TEMP/native-operator.XXXXXX")
-          trap 'rm -rf -- "$scratch"' EXIT
+          scratch=${MARTY_OPERATOR_QUALIFICATION_SCRATCH:?}
           mkdir "$scratch/assets"
           test "$(gh release view v1.1.292 --repo "$PRODUCT_DOWNLOAD_REPOSITORY" --json isImmutable --jq .isImmutable)" = true
           gh release download v1.1.292 --repo "$PRODUCT_DOWNLOAD_REPOSITORY" --dir "$scratch/assets" \
@@ -199,8 +216,6 @@ jobs:
           printf '%s  %s\n' 62ccf747115ddc61237efffdde66a3c8f70ba249433dc64f70801089b59c59c8 "$scratch/gh.tar.gz" | sha256sum -c -
           tar -xzf "$scratch/gh.tar.gz" -C "$scratch" gh_2.103.2_linux_amd64/bin/gh
           chmod 700 "$scratch/gh_2.103.2_linux_amd64/bin/gh"
-          printf 'MARTY_OPERATOR_QUALIFICATION_SCRATCH=%s\n' "$scratch" >> "$GITHUB_ENV"
-          trap - EXIT
 
       - name: Qualify the static operator from authenticated product inputs
         if: steps.scope.outputs.native-unaffected != 'true' && matrix.lane == 'static'
@@ -288,6 +303,10 @@ jobs:
             --source-sha ab8c96626100418f8a88a883380e807a575fbe16 --run-id 44026007182 --run-attempt 1 --ownership-transfer
       - name: Qualify the platform packager with the application inputs
         if: steps.scope.outputs.native-unaffected != 'true' && matrix.lane == 'fixtures'
+        env:
+          CARGO_INCREMENTAL: '0'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_PROFILE_TEST_DEBUG: '0'
         run: |
           set -euo pipefail
           scratch=${MARTY_OPERATOR_QUALIFICATION_SCRATCH:?}
@@ -295,7 +314,7 @@ jobs:
           export MARTY_SELFHOST_BUNDLE_TEST_REPO="$scratch/product-inputs"
           export MARTY_SELFHOST_BUNDLE_TEST_COMPOSE="$RUNNER_TEMP/compose-render-v5.4.0"
           cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml \
-            -p marty-selfhost-bundle --features product-integration
+            --target-dir "$scratch/target" -p marty-selfhost-bundle --features product-integration
       - name: Retire native operator qualification scratch
         if: always() && env.MARTY_OPERATOR_QUALIFICATION_SCRATCH != ''
         run: |
