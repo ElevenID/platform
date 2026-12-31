@@ -160,3 +160,22 @@ def test_hosted_fixture_replay_uses_the_same_packager_and_compose_inputs():
     assert '--test-packager-source-dir "$scratch/product-inputs"' in workflow[native:packager]
     assert 'MARTY_SELFHOST_BUNDLE_TEST_REPO="$scratch/product-inputs"' in workflow[packager:]
     assert "format('replay-{0}'," in workflow
+
+
+@pytest.mark.parametrize("result", ["success", "failure", "cancelled", "skipped", ""])
+def test_required_check_rejects_incomplete_native_qualification(result):
+    import os
+    import subprocess
+
+    workflow = read(".github/workflows/ci.yml")
+    workers, gate = workflow.split("\n  rust-contracts:\n")
+    assert "lane: [static, fixtures]" in workers
+    assert "fail-fast: false" in workers
+    assert "name: Rust platform contracts" in gate
+    assert "needs: native-qualification" in gate
+    assert "if: always()" in gate
+    assert "NATIVE_RESULT: ${{ needs.native-qualification.result }}" in gate
+    command = gate.split("        run: ", 1)[1].strip()
+    completed = subprocess.run(["sh", "-c", command], check=False,
+                               env={**os.environ, "NATIVE_RESULT": result})
+    assert (completed.returncode == 0) == (result == "success")

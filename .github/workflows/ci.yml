@@ -73,13 +73,17 @@ jobs:
       - name: Validate independent consumer contracts
         run: python -m pytest -q
 
-  rust-contracts:
-    name: Rust platform contracts
+  native-qualification:
+    name: Native operator qualification (${{ matrix.lane }})
     permissions:
       actions: read
       contents: read
     runs-on: ubuntu-26.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [static, fixtures]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -142,9 +146,27 @@ jobs:
       - name: Select the operator Rust toolchain
         if: steps.scope.outputs.native-unaffected != 'true'
         run: rustup toolchain install 1.95.0 --profile minimal
-      - name: Test the independent Rust workspace
+      - name: Create private native qualification scratch
         if: steps.scope.outputs.native-unaffected != 'true'
-        run: cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml --workspace
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch=$(mktemp -d "$RUNNER_TEMP/native-operator.XXXXXX")
+          printf 'MARTY_OPERATOR_QUALIFICATION_SCRATCH=%s\n' "$scratch" >> "$GITHUB_ENV"
+      - name: Test the independent Rust workspace
+        if: steps.scope.outputs.native-unaffected != 'true' && matrix.lane == 'fixtures'
+        env:
+          CARGO_INCREMENTAL: '0'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_PROFILE_TEST_DEBUG: '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch=${MARTY_OPERATOR_QUALIFICATION_SCRATCH:?}
+          # Reuse dependency objects within this runner; Cargo still evaluates
+          # the distinct workspace and catalog fingerprints for each build.
+          cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml \
+            --target-dir "$scratch/target" --workspace
 
       - name: Resolve the retained application repository for historical fixture downloads
         if: steps.scope.outputs.native-unaffected != 'true'
@@ -156,14 +178,19 @@ jobs:
           repository="$(gh api repositories/1140864197 |
             python3 scripts/product_package_identity.py --producer-repository ElevenID/marty-ui)"
           printf 'repository=%s\n' "$repository" >> "$GITHUB_OUTPUT"
-      - name: Prepare the static Linux operator toolchain
+      - name: Prepare native operator system dependencies
         if: steps.scope.outputs.native-unaffected != 'true'
         run: |
           set -euo pipefail
-          rustup target add --toolchain 1.95.0 x86_64-unknown-linux-musl
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends musl-tools cmake binutils
-      - name: Qualify the static operator from authenticated product inputs
+          sudo apt-get install -y --no-install-recommends cmake binutils
+      - name: Prepare the static Linux operator toolchain
+        if: steps.scope.outputs.native-unaffected != 'true' && matrix.lane == 'static'
+        run: |
+          set -euo pipefail
+          rustup target add --toolchain 1.95.0 x86_64-unknown-linux-musl
+          sudo apt-get install -y --no-install-recommends musl-tools
+      - name: Stage immutable native operator inputs and verification tools
         if: steps.scope.outputs.native-unaffected != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -171,8 +198,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          scratch=$(mktemp -d "$RUNNER_TEMP/native-operator.XXXXXX")
-          trap 'rm -rf -- "$scratch"' EXIT
+          scratch=${MARTY_OPERATOR_QUALIFICATION_SCRATCH:?}
           mkdir "$scratch/assets"
           test "$(gh release view v1.1.292 --repo "$PRODUCT_DOWNLOAD_REPOSITORY" --json isImmutable --jq .isImmutable)" = true
           gh release download v1.1.292 --repo "$PRODUCT_DOWNLOAD_REPOSITORY" --dir "$scratch/assets" \
@@ -190,17 +216,23 @@ jobs:
           printf '%s  %s\n' 62ccf747115ddc61237efffdde66a3c8f70ba249433dc64f70801089b59c59c8 "$scratch/gh.tar.gz" | sha256sum -c -
           tar -xzf "$scratch/gh.tar.gz" -C "$scratch" gh_2.103.2_linux_amd64/bin/gh
           chmod 700 "$scratch/gh_2.103.2_linux_amd64/bin/gh"
+
+      - name: Qualify the static operator from authenticated product inputs
+        if: steps.scope.outputs.native-unaffected != 'true' && matrix.lane == 'static'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          scratch=${MARTY_OPERATOR_QUALIFICATION_SCRATCH:?}
           python3 scripts/qualify_native_operator.py --directory "$scratch/assets" \
             --target-dir "$scratch/target" --cosign "$scratch/cosign" \
             --gh "$scratch/gh_2.103.2_linux_amd64/bin/gh" --tag v1.1.292 \
             --source-sha ab8c96626100418f8a88a883380e807a575fbe16 --run-id 44026007182 --run-attempt 1 \
             --release-dir "$scratch/unsigned-subjects" --platform-source-sha "$GITHUB_SHA" \
             --platform-tag v0.0.0 --platform-run-id "$GITHUB_RUN_ID" --platform-run-attempt "$GITHUB_RUN_ATTEMPT"
-          printf 'MARTY_OPERATOR_QUALIFICATION_SCRATCH=%s\n' "$scratch" >> "$GITHUB_ENV"
-          trap - EXIT
 
       - name: Stage the pinned application product fixtures
-        if: steps.scope.outputs.native-unaffected != 'true' && github.event_name != 'workflow_dispatch'
+        if: steps.scope.outputs.native-unaffected != 'true' && github.event_name != 'workflow_dispatch' && matrix.lane == 'fixtures'
         env:
           PRODUCT_DOWNLOAD_REPOSITORY: ${{ steps.product-source.outputs.repository }}
         run: |
@@ -209,7 +241,7 @@ jobs:
           python3 scripts/ci/stage-application-fixtures.py --repository "$PRODUCT_DOWNLOAD_REPOSITORY" \
             --output "$scratch/product-inputs"
       - name: Stage the attested Application packager fixture
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && matrix.lane == 'fixtures'
         env:
           GH_TOKEN: ${{ github.token }}
           APPLICATION_ACCEPTANCE_READ_TOKEN: ${{ inputs.fixture_delivery == 'actions' && secrets.APPLICATION_ACCEPTANCE_READ_TOKEN || '' }}
@@ -244,7 +276,7 @@ jobs:
             *) echo "Unsupported Application fixture delivery" >&2; exit 1 ;;
           esac
       - name: Compile native operator tests and run the CLI and verifier suites
-        if: steps.scope.outputs.native-unaffected != 'true'
+        if: steps.scope.outputs.native-unaffected != 'true' && matrix.lane == 'fixtures'
         env:
           GH_TOKEN: ${{ github.token }}
           PRODUCT_DOWNLOAD_REPOSITORY: ${{ steps.product-source.outputs.repository }}
@@ -270,7 +302,11 @@ jobs:
             --gh "$scratch/gh_2.103.2_linux_amd64/bin/gh" --tag v1.1.292 \
             --source-sha ab8c96626100418f8a88a883380e807a575fbe16 --run-id 44026007182 --run-attempt 1 --ownership-transfer
       - name: Qualify the platform packager with the application inputs
-        if: steps.scope.outputs.native-unaffected != 'true'
+        if: steps.scope.outputs.native-unaffected != 'true' && matrix.lane == 'fixtures'
+        env:
+          CARGO_INCREMENTAL: '0'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_PROFILE_TEST_DEBUG: '0'
         run: |
           set -euo pipefail
           scratch=${MARTY_OPERATOR_QUALIFICATION_SCRATCH:?}
@@ -278,7 +314,7 @@ jobs:
           export MARTY_SELFHOST_BUNDLE_TEST_REPO="$scratch/product-inputs"
           export MARTY_SELFHOST_BUNDLE_TEST_COMPOSE="$RUNNER_TEMP/compose-render-v5.4.0"
           cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml \
-            -p marty-selfhost-bundle --features product-integration
+            --target-dir "$scratch/target" -p marty-selfhost-bundle --features product-integration
       - name: Retire native operator qualification scratch
         if: always() && env.MARTY_OPERATOR_QUALIFICATION_SCRATCH != ''
         run: |
@@ -286,3 +322,15 @@ jobs:
           scratch=${MARTY_OPERATOR_QUALIFICATION_SCRATCH:?}
           [[ "$scratch" == "$RUNNER_TEMP"/native-operator.* && -d "$scratch" && ! -L "$scratch" ]]
           rm -rf -- "$scratch"
+
+  rust-contracts:
+    name: Rust platform contracts
+    needs: native-qualification
+    if: always()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Require both native operator lanes
+        env:
+          NATIVE_RESULT: ${{ needs.native-qualification.result }}
+        run: test "$NATIVE_RESULT" = success
