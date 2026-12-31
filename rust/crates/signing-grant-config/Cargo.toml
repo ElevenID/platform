@@ -9,7 +9,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-mmf-aws-kms = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "67e6121f233d3edbb07a35b9b3be2ae7e1462821", default-features = false }
+mmf-aws-kms = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "121d65757e6f02a0b238736c17b94a82f00ef2d2", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
