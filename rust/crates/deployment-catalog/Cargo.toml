@@ -95,7 +95,7 @@ marty-passport-tenant-config = { path = "../passport-tenant-config" }
 marty-selfhost-bundle = { path = "../selfhost-bundle" }
 marty-selfhost-identity = { path = "../selfhost-identity" }
 marty-signing-grant-config = { path = "../signing-grant-config" }
-mmf-aws-kms = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "79856d31cd08ee59f79a9acb02acdbce807f7607", features = ["sdk"] }
+mmf-aws-kms = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "a6cc992516cf0f9968f03fede10c18413897c8db", features = ["sdk"] }
 percent-encoding = "2"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 regex = "1"

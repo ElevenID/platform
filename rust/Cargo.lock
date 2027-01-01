@@ -970,7 +970,7 @@ dependencies = [
 [[package]]
 name = "mmf-aws-kms"
 version = "0.2.0"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=79856d31cd08ee59f79a9acb02acdbce807f7607#79856d31cd08ee59f79a9acb02acdbce807f7607"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=a6cc992516cf0f9968f03fede10c18413897c8db#a6cc992516cf0f9968f03fede10c18413897c8db"
 dependencies = [
  "base64 0.23.1",
  "serde",
@@ -982,7 +982,7 @@ dependencies = [
 [[package]]
 name = "mmf-core"
 version = "0.2.0"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=79856d31cd08ee59f79a9acb02acdbce807f7607#79856d31cd08ee59f79a9acb02acdbce807f7607"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=a6cc992516cf0f9968f03fede10c18413897c8db#a6cc992516cf0f9968f03fede10c18413897c8db"
 dependencies = [
  "serde",
  "serde_json",
