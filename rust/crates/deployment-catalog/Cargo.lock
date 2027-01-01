@@ -1637,7 +1637,7 @@ dependencies = [
 [[package]]
 name = "mmf-aws-kms"
 version = "0.2.0"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=121d65757e6f02a0b238736c17b94a82f00ef2d2#121d65757e6f02a0b238736c17b94a82f00ef2d2"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=79856d31cd08ee59f79a9acb02acdbce807f7607#79856d31cd08ee59f79a9acb02acdbce807f7607"
 dependencies = [
  "aws-config",
  "aws-credential-types",
@@ -1654,7 +1654,7 @@ dependencies = [
 [[package]]
 name = "mmf-core"
 version = "0.2.0"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=121d65757e6f02a0b238736c17b94a82f00ef2d2#121d65757e6f02a0b238736c17b94a82f00ef2d2"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=79856d31cd08ee59f79a9acb02acdbce807f7607#79856d31cd08ee59f79a9acb02acdbce807f7607"
 dependencies = [
  "serde",
  "serde_json",
