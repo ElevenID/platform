@@ -9,7 +9,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-mmf-core = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "121d65757e6f02a0b238736c17b94a82f00ef2d2" }
+mmf-core = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "a6cc992516cf0f9968f03fede10c18413897c8db" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
